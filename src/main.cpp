@@ -163,20 +163,21 @@ static core::RegistroLectura capturar() {
     alimentarWatchdog();
     core::fijarSHT31(r, sht31.leer());  // independiente del DS18B20
 
+    // HU-04: sin MC-38 (esc. 4) la puerta queda vacía: door_open = null y
+    // mc38_status = "not_installed" (core::fijarPuerta, pruebas nativas).
+    core::LecturaPuerta puerta;
 #if MC38_INSTALADO
-    r.poner(core::BANDERA_MC38_INSTALADO, true);
-    r.poner(core::BANDERA_PUERTA_ABIERTA, mc38.huboApertura());
-    const uint32_t abiertaS = mc38.segundosAbiertaEnVentana();
-    const uint32_t rachaS = mc38.rachaSegundos();
-    r.puertaAbiertaS = (uint16_t)(abiertaS > 65535u ? 65535u : abiertaS);
+    puerta.huboApertura = mc38.huboApertura();
+    puerta.abiertaEnVentanaS = mc38.segundosAbiertaEnVentana();
     // HU-35: la apertura en curso viaja desde el primer segundo, no solo
     // pasado un umbral. `door_open_s` solo cuenta dentro de la ventana de
     // muestreo y nunca supera el intervalo, así que no sirve para decir
     // cuánto lleva abierta la puerta. El umbral del aviso lo aplica el
     // backend (PUERTA_UMBRAL_PROLONGADA_SEGUNDOS).
-    r.puertaRachaS = (uint16_t)(rachaS > 65535u ? 65535u : rachaS);
+    puerta.rachaS = mc38.rachaSegundos();
     mc38.cerrarVentana();
 #endif
+    core::fijarPuerta(r, MC38_INSTALADO != 0, puerta);
 
     r.fwMayor = FW_MAYOR;
     r.fwMenor = FW_MENOR;
@@ -279,10 +280,13 @@ static void llenarBufferBanco() {
     const uint32_t epoch = epochAhora();
     for (uint32_t i = 0; i < tanda; ++i) lote[i] = core::registroSintetico(plantilla, g_seqNo + 1 + i, uptime, epoch);
     size_t guardados = 0;
-    const core::ResultadoGuardado resultado = buffer.guardarLote(lote, tanda, guardados);
+    // H12: un sintético que no cabe no es una lectura perdida; no cuenta en
+    // perdidas_total ni consume seq_no (lo usa la próxima captura real).
+    const core::ResultadoGuardado resultado =
+        buffer.guardarLote(lote, tanda, guardados, core::ContarPerdidas::No);
     const uint32_t seqAnterior = g_seqNo;
     const bool falla = resultado != core::ResultadoGuardado::Guardado;
-    g_seqNo = core::ultimoSeqIntentadoBanco(seqAnterior, guardados, falla);
+    g_seqNo = core::ultimoSeqBanco(seqAnterior, (uint32_t)guardados);
     for (size_t i = 0; i < guardados; ++i) {
         --g_bancoPorLlenar;
         if ((seqAnterior + i + 1) % 1000 == 0) {
@@ -291,8 +295,8 @@ static void llenarBufferBanco() {
         }
     }
     if (falla) {
-        LOG_E("Banco", "No se pudo escribir el registro sintetico seq=%lu: llenado detenido.",
-              (unsigned long)g_seqNo);
+        LOG_E("Banco", "Sintetico seq=%lu no cupo (%s): llenado detenido; no cuenta como perdida.",
+              (unsigned long)(g_seqNo + 1), textoGuardado(resultado));
         g_bancoPorLlenar = 0;
         return;
     }
@@ -417,8 +421,10 @@ static void imprimirEstado() {
                   (unsigned long)sht31.recuperaciones());
     Serial.printf("flash_cifrada=%d arranque_seguro=%d\n", esp_flash_encryption_enabled() ? 1 : 0,
                   esp_secure_boot_enabled() ? 1 : 0);
-    Serial.printf("reloj=%s | buffer: pendientes=%lu/%lu ocupacion=%u%% libres=%luKB cuarentena=%lu\n",
-                  relojSincronizado() ? "sntp_synced" : "unsynced", (unsigned long)buffer.pendientes(),
+    Serial.printf("reloj=%s espera_hora_connect=%lus | buffer: pendientes=%lu/%lu ocupacion=%u%% libres=%luKB "
+                  "cuarentena=%lu\n",
+                  relojSincronizado() ? "sntp_synced" : "unsynced",
+                  (unsigned long)(mqtt.esperaHoraMs() / 1000), (unsigned long)buffer.pendientes(),
                   (unsigned long)buffer.capacidad(), (unsigned)buffer.ocupacionPct(),
                   (unsigned long)(buffer.bytesLibres() / 1024), (unsigned long)buffer.cuarentenados());
     Serial.printf("perdidas: total=%lu episodio=%lu abierto=%d | heap=%lu (min %lu)\n",
@@ -534,9 +540,10 @@ static void atenderConsola() {
         String resto = e1 < 0 ? String() : cmd.substring(e1 + 1);
         resto.trim();
 
-        // IOT-002: con la consola bloqueada solo se aceptan comandos de lectura.
+        // IOT-002: con la consola bloqueada solo se aceptan comandos de lectura
+        // (y no la exportación de registros de la cuarentena).
         const bool hayClave = !g_huellaServicio.isEmpty();
-        if (core::comandoModifica(std::string(verbo.c_str())) &&
+        if (core::comandoRequiereDesbloqueo(std::string(verbo.c_str()), std::string(resto.c_str())) &&
             g_consola.bloqueada(g_aprovisionadoAlArrancar, hayClave, millis())) {
             Serial.println("Consola bloqueada: use 'desbloquear <clave_servicio>'.");
             continue;
@@ -545,7 +552,8 @@ static void atenderConsola() {
         if (verbo == "ayuda" || verbo == "help") {
             Serial.println("Comandos: estado | rssi | nvs set <clave> <valor> | nvs borrar <clave> | "
                            "tls csr [nueva] | tls certificado <base64_der> | tls borrar | "
-                           "reiniciar | desbloquear <clave_servicio> | bloquear"
+                           "reiniciar | desbloquear <clave_servicio> | bloquear | cuarentena [<desde> [n]] | "
+                           "volcado"
 #if MODO_DEMO
                            " | demo excursion <temp_C> <n_lecturas>"
 #endif
@@ -582,6 +590,59 @@ static void atenderConsola() {
             atenderComandoTls(resto);
         } else if (verbo == "estado") {
             imprimirEstado();
+        } else if (verbo == "cuarentena") {
+            // HU-07 esc. 1: contadores y, por páginas acotadas, una línea JSON
+            // por entrada (exportarla de un tirón tenía la tarea de red sin
+            // atender MQTT durante segundos).
+            core::PaginaCuarentena pagina;
+            if (!core::parsearPaginaCuarentena(std::string(resto.c_str()), pagina)) {
+                Serial.printf("Uso: cuarentena [<desde> [n]] (n <= %lu).\n",
+                              (unsigned long)core::CUARENTENA_MAX_POR_PAGINA);
+                continue;
+            }
+            const uint32_t v2 = buffer.entradasCuarentena();
+            const uint32_t v1 = buffer.entradasCuarentenaV1();
+            const uint32_t retenidos = buffer.retenidosEnCola();  // ADR-02: van al final
+            const uint32_t total = v2 + v1 + retenidos;
+            Serial.printf("[CUARENTENA] entradas=%lu (v2=%lu v1=%lu retenidos_en_cola=%lu) en_desborde=%lu "
+                          "descartadas_sin_espacio=%lu\n",
+                          (unsigned long)total, (unsigned long)v2, (unsigned long)v1, (unsigned long)retenidos,
+                          (unsigned long)buffer.cuarentenaEnDesborde(), (unsigned long)buffer.cuarentenaDesbordada());
+            if (buffer.cuarentenaDesbordada() > 0) {
+                // HU-06 esc. 3: rango del último lote descartado (NVS, sobrevive al reinicio).
+                const core::EstadoPerdidas pd = buffer.perdidas();
+                Serial.printf("[CUARENTENA] ultimo_lote: %lu registro(s) desde %lu/%lu hasta %lu/%lu (boot_id/seq_no)\n",
+                              (unsigned long)pd.descarteLote, (unsigned long)pd.descarteDesdeBoot,
+                              (unsigned long)pd.descarteDesdeSeq, (unsigned long)pd.descarteBoot,
+                              (unsigned long)pd.descarteSeq);
+            }
+            if (pagina.resumen) {
+                Serial.printf("[CUARENTENA] exportar: 'cuarentena <desde> [n]' (consola desbloqueada, n <= %lu).\n",
+                              (unsigned long)core::CUARENTENA_MAX_POR_PAGINA);
+                continue;
+            }
+            const uint32_t n = buffer.exportarCuarentena(pagina.desde, pagina.n, [](const std::string& l) {
+                Serial.print("[CUARENTENA] ");
+                Serial.println(l.c_str());
+                alimentarWatchdog();
+            });
+            const uint32_t siguiente = pagina.desde + n;
+            if (siguiente < total) {
+                Serial.printf("[CUARENTENA] %lu linea(s); siguiente: 'cuarentena %lu %lu'.\n", (unsigned long)n,
+                              (unsigned long)siguiente, (unsigned long)pagina.n);
+            } else {
+                Serial.printf("[CUARENTENA] fin: %lu linea(s).\n", (unsigned long)n);
+            }
+        } else if (verbo == "volcado") {
+            // HU-06 esc. 2: copia acotada de la partición (superbloque de
+            // LittleFS) que se guardó en NVS antes de formatear.
+            uint8_t v[core::TAM_VOLCADO_MONTAJE];
+            if (BufferLittleFS::leerVolcadoMontaje(v)) {
+                Serial.print("[VOLCADO] ");
+                Serial.println(core::exportarVolcadoMontaje(v, sizeof(v)).c_str());
+            } else {
+                Serial.println("[VOLCADO] Sin volcado: LittleFS no ha fallado al montar.");
+            }
         } else if (verbo == "rssi") {
             imprimirRssi();
         } else if (verbo == "reiniciar") {
@@ -954,8 +1015,12 @@ static void consolidarTokenRelevo() {
 /// si no lo logra en el plazo, la invalida y el bootloader vuelve a la anterior.
 static void verificarArranqueOTA() {
     if (!g_imagenAPrueba) return;
+    // HU-09 esc. 2: el tiempo con el CONNECT retenido por falta de hora no
+    // cuenta; revertir en un local sin NTP volvería a una imagen que conecta
+    // sin comprobar la vigencia del certificado (ADR-14).
+    static bool prorrogaAvisada = false;
     switch (core::evaluarArranque(true, g_capturoLectura, g_conectoBroker, millis(),
-                                  OTA_PLAZO_VERIFICACION_MS)) {
+                                  OTA_PLAZO_VERIFICACION_MS, mqtt.retenidoSinHoraMs())) {
         case core::DecisionArranque::Confirmar: {
             confirmarImagen();
             g_imagenAPrueba = false;
@@ -971,6 +1036,14 @@ static void verificarArranqueOTA() {
             LOG_E("OTA", "La imagen nueva no capturo y conecto a tiempo: se revierte a la anterior.");
             desconectarConAviso("ota_revertida");
             revertirImagen();  // no vuelve
+            break;
+        case core::DecisionArranque::ProrrogaSinHora:
+            if (!prorrogaAvisada) {
+                prorrogaAvisada = true;
+                LOG_E("OTA", "Imagen a prueba sin hora SNTP tras %lu s: no se confirma ni se revierte; el plazo "
+                             "corre solo con hora (HU-09, ADR-14).",
+                      (unsigned long)(millis() / 1000));
+            }
             break;
         default:
             break;
@@ -1046,7 +1119,7 @@ static void atenderOrdenOTA() {
 
 static void taskRed(void*) {
     suscribirTareaAlWatchdog("Red");
-    static TransmisorMQTT transmisor(mqtt, g_config.deviceId);
+    static TransmisorMQTT transmisor(mqtt, g_config.deviceId, buffer.persistenciaSello());
     core::Backoff backoffDrenaje(DRENAJE_REINTENTO_BASE_MS, DRENAJE_REINTENTO_MAX_MS, 2);
     uint32_t ultimoDrenajeMs = 0;
     bool drenajeEnEspera = false;
@@ -1157,28 +1230,58 @@ static void taskRed(void*) {
                 backoffDrenaje.registrarExito();
                 drenajeEnEspera = false;
             }
-            if (r.corruptos + r.rechazados + r.invalidos > 0) {
+            if (r.corruptos + r.rechazados + r.invalidos + r.retenidosMigrados > 0) {
                 core::ObjetoJSON d;
                 d.sinSigno("corruptos", (uint32_t)r.corruptos);
                 d.sinSigno("rechazados_backend", (uint32_t)r.rechazados);
                 d.sinSigno("invalidos", (uint32_t)r.invalidos);
                 d.sinSigno("cuarentena_total", buffer.cuarentenados());
+                d.sinSigno("cuarentena_entradas", buffer.entradasCuarentena());
+                d.sinSigno("cuarentena_en_desborde", buffer.cuarentenaEnDesborde());
                 d.sinSigno("cuarentena_desbordada", buffer.cuarentenaDesbordada());
+                // HU-07 esc. 1: límite físico alcanzado; la evidencia persistente
+                // (total e identidad del último) va también en estado_nodo.
+                d.sinSigno("descartados_sin_espacio", (uint32_t)r.descartadosSinEspacio);
+                // ADR-02: sin sitio se retienen en su segmento (no se borran).
+                d.sinSigno("retenidos_sin_espacio", (uint32_t)r.retenidosSinEspacio);
+                d.sinSigno("retenidos_en_cola", buffer.retenidosEnCola());
+                d.sinSigno("retenidos_migrados", (uint32_t)r.retenidosMigrados);
+                d.sinSigno("retenidos_desalojados", buffer.retenidosDesalojados());
+                if (r.retenidosSinEspacio > 0) {
+                    LOG_E("Red", "%d registro(s) sin espacio en cuarentena: retenidos en su segmento "
+                                 "(%lu en total); la FIFO sigue.", r.retenidosSinEspacio,
+                          (unsigned long)buffer.retenidosEnCola());
+                }
+                if (r.descartadosSinEspacio > 0) {
+                    const core::EstadoPerdidas p = buffer.perdidas();
+                    d.sinSigno("ultimo_descartado_boot_id", p.descarteBoot);
+                    d.sinSigno("ultimo_descartado_seq_no", p.descarteSeq);
+                    // HU-06 esc. 3: rango del último lote (un segmento retenido desalojado son varios).
+                    d.sinSigno("ultimo_lote_desde_boot_id", p.descarteDesdeBoot);
+                    d.sinSigno("ultimo_lote_desde_seq_no", p.descarteDesdeSeq);
+                    d.sinSigno("ultimo_lote_registros", p.descarteLote);
+                    d.cadena("ultimo_descartado_motivo",
+                             core::nombreMotivoCuarentena((core::MotivoCuarentena)p.descarteMotivo));
+                    LOG_E("Red", "%d registro(s) sin espacio en cuarentena ni en su desborde: descartados "
+                                 "(total historico %lu).", r.descartadosSinEspacio,
+                          (unsigned long)buffer.cuarentenaDesbordada());
+                }
                 encolarEvento("registros_en_cuarentena", d.cerrar());
             }
-            // Cuarentena llena con el backend rechazando: el drenaje queda
-            // retenido. Se avisa una vez por episodio, no en cada reintento.
+            // HU-07 esc. 1: cuarentena nominal llena → desborde; la FIFO sigue.
+            // Se avisa una vez por episodio, no en cada drenaje.
             static bool avisadaCuarentenaLlena = false;
             if (r.cuarentenaLlena && !avisadaCuarentenaLlena) {
                 core::ObjetoJSON d;
-                d.sinSigno("cuarentena_total", buffer.cuarentenados());
+                d.sinSigno("cuarentena_entradas", buffer.entradasCuarentena());
+                d.sinSigno("cuarentena_en_desborde", buffer.cuarentenaEnDesborde());
                 d.sinSigno("cuarentena_desbordada", buffer.cuarentenaDesbordada());
                 d.sinSigno("pendientes", buffer.pendientes());
-                d.booleano("drenaje_retenido", true);
+                d.booleano("cuarentena_llena", true);
                 encolarEvento("registros_en_cuarentena", d.cerrar());
-                LOG_E("Red", "Cuarentena llena y el backend rechaza: drenaje retenido, nada se descarta.");
+                LOG_E("Red", "Cuarentena llena: lo siguiente va al desborde; la FIFO no se detiene.");
             }
-            avisadaCuarentenaLlena = r.cuarentenaLlena;
+            if (r.corruptos + r.rechazados + r.invalidos > 0) avisadaCuarentenaLlena = r.cuarentenaLlena;
             if (r.confirmados > 0) {
                 LOG_I("Red", "%d lectura(s) con acuse logico; quedan %lu.", r.confirmados,
                       (unsigned long)buffer.pendientes());
@@ -1222,7 +1325,7 @@ void setup() {
 
     bool formateado = false;
     core::InformeMontaje informe;
-    if (!buffer.begin(formateado, informe)) {
+    if (!buffer.begin(formateado, informe, g_bootId)) {
         LOG_E("Setup", "LittleFS inutilizable: cada lectura se contara como perdida.");
     } else if (formateado) {
         LOG_E("Setup", "LittleFS no montaba y se formateo: buffer vacio.");
@@ -1298,6 +1401,22 @@ void setup() {
         d.sinSigno("intervalo_s", g_config.intervaloMuestreoS);
         d.booleano("mc38_instalado", MC38_INSTALADO != 0);
         d.booleano("fs_formateado", formateado);
+        // HU-06 esc. 2: montaje con reintentos y evidencia persistente en NVS.
+        const core::InformeMontajeFS& fs = buffer.informeSistemaArchivos();
+        d.cadena("fs_montaje", core::nombreResultadoMontaje(fs.resultado));
+        d.sinSigno("fs_intentos_fallidos", fs.intentosFallidos);
+        d.sinSigno("fs_formateos_total", fs.evidencia.formateos);
+        d.booleano("fs_evidencia_persistida", fs.evidenciaPersistida);
+        d.booleano("fs_volcado_guardado", fs.volcadoGuardado);  // antes de formatear
+        d.sinSigno("fs_volcado_bytes", fs.volcadoBytes);
+        // HU-06 esc. 2: registros válidos rescatados en crudo antes de formatear.
+        if (formateado) {
+            d.sinSigno("fs_rescatados", fs.rescatadosHallados);
+            d.sinSigno("fs_rescatados_repuestos", buffer.rescatadosRepuestos());
+            d.sinSigno("fs_rescate_crc_invalido", fs.rescateCorruptos);
+            d.sinSigno("fs_rescate_fuera_de_tope", fs.rescateFueraDeTope);
+            d.booleano("fs_rescate_completo", fs.rescateCompleto);
+        }
         d.booleano("consola_protegida", g_aprovisionadoAlArrancar && !g_huellaServicio.isEmpty());
         d.cadena("particion", particionEnEjecucion());  // IOT-004
         d.booleano("certificado_cliente", mqtt.certificadoCliente());  // IOT-006

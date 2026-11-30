@@ -43,3 +43,33 @@ jobs:
             .pio/build/esp32dev/firmware.bin.sha256
             .pio/build/demo/firmware.bin
             .pio/build/demo/firmware.bin.sha256
+      # HU-04 esc. 4: la variante sin MC-38 (-DMC38_INSTALADO=0) también debe
+      # compilar. Solo se comprueba; no se publica como artefacto. Va después
+      # de las huellas: su build dejaba sin .pio/build/esp32dev/firmware.bin
+      # al paso de huellas.
+      - name: Compilar firmware sin MC-38 (HU-04 esc. 4)
+        run: pio run -e sin_mc38
+      # HU-14 esc. 1: el entorno `produccion` (MQTT solo sobre TLS 8883, CA
+      # embebida obligatoria, Secure Boot y Flash Encryption) también debe
+      # compilar. La CA es de PRUEBA: se genera aquí, la clave se borra al
+      # instante y el binario no se publica (no sirve para ningún broker real;
+      # no hay secretos en el job). Va al final y con un núcleo de PlatformIO
+      # propio: la compilación híbrida reemplaza las librerías del framework
+      # del núcleo que usa (docs/seguridad_produccion.md).
+      - name: Compilar firmware de producción con una CA de prueba (HU-14 esc. 1)
+        env:
+          PLATFORMIO_CORE_DIR: ${{ runner.temp }}/platformio-produccion
+        run: |
+          # La compilación híbrida lanza un `pio` hijo desde su propio entorno
+          # (penv) e instala ahí la última `pioarduino`; la 6.2.0.post1 rechaza
+          # esta plataforma ("depends on PlatformIO Core >=6.2.0"). Se fija la
+          # 6.2.0 creando el penv antes (comprobado en local el 30/11/2026).
+          python -m venv "$PLATFORMIO_CORE_DIR/penv"
+          "$PLATFORMIO_CORE_DIR/penv/bin/pip" install "pioarduino==6.2.0" uv
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "$RUNNER_TEMP/ca_prueba.key" -out data/certs/root_ca.pem \
+            -subj "/CN=CA DE PRUEBA CI - NO USAR EN PRODUCCION"
+          rm -f "$RUNNER_TEMP/ca_prueba.key"
+          pio run -e produccion
+          grep -q "CA_EMBEBIDA 1" include/ca_embebida.h
+          rm -f data/certs/root_ca.pem include/ca_embebida.h

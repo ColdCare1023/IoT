@@ -68,4 +68,80 @@ bool vigenciaRechaza(VigenciaCertificado vigencia) {
            vigencia == VigenciaCertificado::FechaInvalida;
 }
 
+EnvioCredenciales decidirEnvioCredenciales(VigenciaCertificado vigencia) {
+    if (vigencia == VigenciaCertificado::Vigente) return EnvioCredenciales::Enviar;
+    if (vigenciaRechaza(vigencia)) return EnvioCredenciales::Rechazar;
+    if (vigencia == VigenciaCertificado::SinHora) return EnvioCredenciales::EsperarHora;
+    return EnvioCredenciales::Rechazar;  // cualquier otro valor: fallo cerrado
+}
+
+bool horaPermiteEvaluarVigencia(uint32_t epochAhora) { return epochAhora >= EPOCH_MINIMA_VALIDA; }
+
+PasoConexion decidirPasoConexion(uint32_t epochAhora, bool tlsEstablecido, VigenciaCertificado vigencia) {
+    if (!horaPermiteEvaluarVigencia(epochAhora)) {
+        return tlsEstablecido ? PasoConexion::CerrarSinConnectEsperar : PasoConexion::NoIntentarSinHora;
+    }
+    if (!tlsEstablecido) return PasoConexion::AbrirTLS;
+    switch (decidirEnvioCredenciales(vigencia)) {
+        case EnvioCredenciales::Enviar:      return PasoConexion::EnviarConnect;
+        case EnvioCredenciales::EsperarHora: return PasoConexion::CerrarSinConnectEsperar;
+        case EnvioCredenciales::Rechazar:
+        default:                             return PasoConexion::RechazarFallo;
+    }
+}
+
+IntentoConexionBroker conectarBroker(CanalBroker& canal) {
+    IntentoConexionBroker intento;
+    if (decidirPasoConexion(canal.epochAhora(), false, VigenciaCertificado::SinHora) != PasoConexion::AbrirTLS) {
+        intento.resultado = ResultadoConexionBroker::SinHora;
+        return intento;
+    }
+    if (!canal.puedeIntentar()) {
+        intento.resultado = ResultadoConexionBroker::Enfriamiento;
+        return intento;
+    }
+    if (!canal.abrirTLS()) {
+        intento.resultado = ResultadoConexionBroker::TlsFallido;
+        return intento;
+    }
+    const uint32_t epoch = canal.epochAhora();
+    intento.vigencia = canal.vigenciaCadena(epoch);
+    switch (decidirPasoConexion(epoch, true, intento.vigencia)) {
+        case PasoConexion::EnviarConnect:
+            intento.resultado = canal.enviarConnect() ? ResultadoConexionBroker::Conectado
+                                                      : ResultadoConexionBroker::ConnectRechazado;
+            return intento;
+        case PasoConexion::CerrarSinConnectEsperar:
+            canal.cerrarTLS();
+            intento.resultado = ResultadoConexionBroker::SinHora;
+            return intento;
+        default:  // RechazarFallo (o cualquier otro valor): fallo cerrado
+            canal.cerrarTLS();
+            intento.resultado = ResultadoConexionBroker::CertificadoRechazado;
+            return intento;
+    }
+}
+
+bool EsperaHoraCertificado::registrarSinHora(uint32_t ahoraMs) {
+    if (!_esperando) {
+        _esperando = true;
+        _topeSuperado = false;
+        _inicioMs = ahoraMs;
+    }
+    _ultimoSinHoraMs = ahoraMs;
+    const bool toca = _topeSuperado ? (uint32_t)(ahoraMs - _ultimoAvisoMs) >= _topeMs
+                                    : (uint32_t)(ahoraMs - _inicioMs) >= _topeMs;
+    if (!toca) return false;
+    _topeSuperado = true;
+    _ultimoAvisoMs = ahoraMs;
+    _avisos++;
+    return true;
+}
+
+void EsperaHoraCertificado::registrarHora() {
+    if (_esperando) _acumuladoMs += _ultimoSinHoraMs - _inicioMs;
+    _esperando = false;
+    _topeSuperado = false;
+}
+
 }  // namespace core

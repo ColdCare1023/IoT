@@ -3,41 +3,53 @@
 
 #include <Arduino.h>
 
-#include "../core/ColaLecturas.h"
+#include "../core/TransmisorContrato.h"
 #include "MQTTManager.h"
 
 /**
- * Adaptador entre la política de drenaje (`core::drenar`) y MQTT.
+ * Adaptador entre la política de envío (`core::TransmisorContrato`) y el
+ * nodo: el canal MQTT real (MQTTManager, QoS 1), la salida de errores por
+ * serie (LOG_E) y la base de tiempo del reloj.
  *
- * Secuencia por registro (HU-07, HU-11):
- *   1. ¿Ya llegó un acuse tardío para este (boot_id, seq_no)? → se resuelve
- *      sin volver a publicar.
- *   2. Serializa el contrato v1.0. Si no es válido → Invalido (cuarentena,
- *      NUNCA se publica una estructura inválida — HU-05 esc. 3).
- *   3. Publica QoS 1 y espera el PUBACK.            ← NO libera nada
- *   4. Espera el acuse lógico del backend.          ← esto sí
- *        committed / duplicate con la huella de lo publicado → Confirmado
- *        committed / duplicate con otra huella → Rechazado (IOT-008)
- *        rejected              → Rechazado (cuarentena)
- *        timeout               → Fallo (se conserva; el reenvío es idempotente)
+ * La secuencia (acuse tardío, sello de hora, validación sin publicar lo
+ * inválido, PUBACK y acuse lógico) vive en core y se prueba en el host con un
+ * doble de MQTT (test/test_core/test_transmisor.cpp, HU-05 esc. 3).
  */
 class TransmisorMQTT : public core::Transmisor {
 public:
-    TransmisorMQTT(MQTTManager& mqtt, const String& deviceId);
-    core::ResultadoEnvio enviar(const core::RegistroLectura& registro) override;
+    TransmisorMQTT(MQTTManager& mqtt, const String& deviceId, core::PersistenciaSello& sello);
+    core::ResultadoEnvio enviar(const core::RegistroLectura& registro) override { return _tx.enviar(registro); }
+    std::string motivoRechazo() const override { return _tx.motivoRechazo(); }
+    bool selloPublicado(uint32_t bootId, uint32_t seqNo, core::SelloTiempo& sello) const override {
+        return _tx.selloPublicado(bootId, seqNo, sello);
+    }
 
-    uint32_t pubacksSinAck() const { return _pubacksSinAck; }
-
-    uint32_t acksConHuellaAjena() const { return _acksConHuellaAjena; }
+    uint32_t pubacksSinAck() const { return _tx.pubacksSinAck(); }
+    uint32_t acksConHuellaAjena() const { return _tx.acksConHuellaAjena(); }
+    uint32_t publicacionesFallidas() const { return _tx.publicacionesFallidas(); }
+    uint32_t erroresSello() const { return _tx.erroresSello(); }
 
 private:
-    core::ResultadoEnvio _desdeAck(const core::RegistroLectura& r, core::EstadoAck estado,
-                                   const std::string& huella);
-    MQTTManager& _mqtt;
-    std::string _deviceId;
-    core::MemoriaEnvios _envios;  ///< IOT-008: huellas de lo publicado
-    uint32_t _pubacksSinAck = 0;
-    uint32_t _acksConHuellaAjena = 0;
+    class CanalMQTT : public core::CanalTelemetria {
+    public:
+        explicit CanalMQTT(MQTTManager& mqtt) : _mqtt(mqtt) {}
+        core::Publicacion publicarLectura(const std::string& json) override;
+        bool esperarAck(uint32_t bootId, uint32_t seqNo, core::EstadoAck& estado, std::string& huella,
+                        std::string& motivo) override;
+        core::MemoriaAcks& acks() override { return _mqtt.acks(); }
+
+    private:
+        MQTTManager& _mqtt;
+    };
+
+    class ErroresSerie : public core::RegistroErrores {
+    public:
+        void error(const char* etiqueta, const std::string& mensaje) override;
+    };
+
+    CanalMQTT _canal;
+    ErroresSerie _errores;
+    core::TransmisorContrato _tx;
 };
 
 #endif  // TRANSMISOR_MQTT_H

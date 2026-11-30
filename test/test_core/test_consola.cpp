@@ -42,6 +42,44 @@ void test_solo_los_comandos_de_lectura_no_modifican(void) {
     TEST_ASSERT_TRUE(core::comandoModifica("desconocido"));
 }
 
+/// HU-07 esc. 1: `cuarentena` solo lista/exporta; con la consola bloqueada
+/// sigue disponible, como `estado`.
+void test_exportar_cuarentena_es_de_solo_lectura(void) {
+    TEST_ASSERT_FALSE(core::comandoModifica("cuarentena"));
+}
+
+/// HU-07 esc. 1: `cuarentena` sin argumentos solo da los contadores (como
+/// `estado`); exportar registros (`cuarentena <desde> [n]`) exige la consola
+/// desbloqueada, igual que lo que modifica el nodo.
+void test_exportar_registros_de_cuarentena_exige_desbloqueo(void) {
+    TEST_ASSERT_FALSE(core::comandoRequiereDesbloqueo("cuarentena", ""));
+    TEST_ASSERT_TRUE(core::comandoRequiereDesbloqueo("cuarentena", "0"));
+    TEST_ASSERT_TRUE(core::comandoRequiereDesbloqueo("cuarentena", "40 20"));
+    TEST_ASSERT_FALSE(core::comandoRequiereDesbloqueo("estado", ""));
+    TEST_ASSERT_TRUE(core::comandoRequiereDesbloqueo("nvs", "set device_id x"));
+}
+
+/// HU-07 esc. 1: la exportación va por páginas acotadas: cientos de líneas
+/// seguidas dejaban a la tarea de red sin atender MQTT (acuses, keepalive).
+void test_pagina_de_cuarentena(void) {
+    core::PaginaCuarentena p;
+    TEST_ASSERT_TRUE(core::parsearPaginaCuarentena("", p));
+    TEST_ASSERT_TRUE(p.resumen);
+    TEST_ASSERT_TRUE(core::parsearPaginaCuarentena("0", p));
+    TEST_ASSERT_FALSE(p.resumen);
+    TEST_ASSERT_EQUAL_UINT32(0, p.desde);
+    TEST_ASSERT_EQUAL_UINT32(core::CUARENTENA_POR_PAGINA, p.n);
+    TEST_ASSERT_TRUE(core::parsearPaginaCuarentena("120 5", p));
+    TEST_ASSERT_EQUAL_UINT32(120, p.desde);
+    TEST_ASSERT_EQUAL_UINT32(5, p.n);
+    TEST_ASSERT_TRUE(core::parsearPaginaCuarentena("0 5000", p));
+    TEST_ASSERT_EQUAL_UINT32(core::CUARENTENA_MAX_POR_PAGINA, p.n);
+    TEST_ASSERT_FALSE(core::parsearPaginaCuarentena("abc", p));
+    TEST_ASSERT_FALSE(core::parsearPaginaCuarentena("-1", p));
+    TEST_ASSERT_FALSE(core::parsearPaginaCuarentena("3 0", p));
+    TEST_ASSERT_FALSE(core::parsearPaginaCuarentena("3 4 5", p));
+}
+
 void test_clave_de_servicio_se_guarda_como_huella(void) {
     const std::string huella = core::huellaClaveServicio("clave-de-servicio-01");
     TEST_ASSERT_EQUAL(64, huella.size());
@@ -98,6 +136,9 @@ void test_device_id_con_pendientes_solo_si_no_cambia_o_se_fuerza(void) {
 
 void run_tests_consola(void) {
     RUN_TEST(test_sha256_vectores_fips);
+    RUN_TEST(test_exportar_cuarentena_es_de_solo_lectura);
+    RUN_TEST(test_exportar_registros_de_cuarentena_exige_desbloqueo);
+    RUN_TEST(test_pagina_de_cuarentena);
     RUN_TEST(test_sha256_cruza_el_limite_de_bloque);
     RUN_TEST(test_comparacion_en_tiempo_constante);
     RUN_TEST(test_solo_los_comandos_de_lectura_no_modifican);

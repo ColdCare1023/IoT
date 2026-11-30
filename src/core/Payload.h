@@ -41,10 +41,20 @@ bool deviceIdValido(const std::string& deviceId);
 /// registro no se publica: va a cuarentena con `motivo`.
 bool validarRegistro(const RegistroLectura& r, std::string& motivo);
 
+/// Hora con que saldría `r` ahora: la de captura si tenía SNTP, retrofechada
+/// con `base` si es del mismo arranque, o sin hora.
+SelloTiempo sellarTiempo(const RegistroLectura& r, const BaseTiempo& base);
+
 /// Serializa la telemetría. Devuelve "" si el registro no es válido o si el
 /// JSON excede `maxBytes`: en ambos casos no debe publicarse.
 std::string serializarTelemetria(const RegistroLectura& r, const std::string& deviceId,
                                  const BaseTiempo& base,
+                                 size_t maxBytes = PAYLOAD_MAX_BYTES);
+
+/// HU-11 esc. 2: igual, con la hora ya fijada en el primer envío. Con el mismo
+/// registro y el mismo sello los bytes son idénticos en cada reintento.
+std::string serializarTelemetria(const RegistroLectura& r, const std::string& deviceId,
+                                 const SelloTiempo& sello,
                                  size_t maxBytes = PAYLOAD_MAX_BYTES);
 
 /**

@@ -68,10 +68,30 @@ la hora SNTP (`core::evaluarVigencia`). Si no es vigente:
 [MQTT] Certificado del broker vencido: conexion rechazada sin enviar credenciales (HU-09).
 ```
 
+Sin hora SNTP (corregido el 29/11/2026) el CONNECT no sale: el nodo ni siquiera abre el TLS y espera a
+SNTP; tras `TLS_ESPERA_HORA_TOPE_MS` (5 min) lo registra, fuerza otra consulta SNTP y **sigue sin
+conectar** (ADR-12). Antes la sesión se abría sin hora y la vigencia se revisaba al llegar SNTP, así que con
+un certificado vencido el token ya había salido.
+
+```text
+[MQTT] Sin hora SNTP: no se puede comprobar el certificado del broker; el CONNECT (con el token) espera a que llegue (HU-09). Las lecturas siguen en LittleFS.
+[MQTT] ERROR: Sigue sin hora SNTP tras 300 s (tope 300 s): el nodo NO conecta; se reintenta SNTP (HU-09).
+```
+(Texto de los mensajes según el código; no es una captura del banco.)
+
 Pruebas nativas (`test/test_core/test_certificado.cpp`, `pio test -e native` en el CI): vigente, vencido,
-aún no válido, extremos inclusivos, sin hora SNTP (no decide), fecha corrupta y peor vigencia de la cadena.
+aún no válido, extremos inclusivos, sin hora SNTP (no decide), fecha corrupta, peor vigencia de la cadena
+y, desde el 29/11/2026, sin hora el CONNECT con token no sale, la espera de la hora y su tope (aviso único
+por tope, fin con SNTP, desbordamiento de `millis()`, tope por debajo de 60 s elevado al mínimo). La secuencia
+completa hora → TLS → vigencia → CONNECT es `core::conectarBroker` (`decidirPasoConexion`) y se prueba con un
+canal falso: vencido y sin SNTP → cero TLS y cero CONNECT en 10 intentos; hora perdida tras el handshake →
+socket cerrado sin CONNECT; vigente → CONNECT; vencido/aún no válido → cerrado sin CONNECT. `MQTTManager` solo
+presta el canal real (no se prueba en el host: depende de Arduino). La OTA no revierte una imagen que retiene
+el CONNECT sin hora (`test_ota_iot004_hu09_*`, ADR-14).
 **Pendiente en hardware:** grabar el firmware y conectarlo al banco local con un certificado de broker
-vencido (`openssl x509 -days` con fechas pasadas, firmado por la CA cargada en el nodo).
+vencido (`openssl x509 -days` con fechas pasadas, firmado por la CA cargada en el nodo), con SNTP y sin
+SNTP (DNS de NTP bloqueado): el criterio es cero CONNECT con credenciales (captura del broker o de la red).
+El nodo de campo no se puede regrabar (sin OTA activa ni acceso físico): este ensayo sigue pendiente.
 
 ## 8. Pendiente / fuera de alcance de esta evidencia
 - Conexión contra **EMQX Cloud Serverless real** con su CA: pendiente (requiere host, CA y credencial del despliegue).

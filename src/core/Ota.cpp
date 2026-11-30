@@ -77,10 +77,13 @@ bool parsearOrdenOTA(const std::string& json, const std::string& deviceId, Orden
 }
 
 DecisionArranque evaluarArranque(bool imagenAPrueba, bool capturoLectura, bool conectoBroker,
-                                 uint32_t msDesdeArranque, uint32_t plazoMs) {
+                                 uint32_t msDesdeArranque, uint32_t plazoMs, uint32_t msRetenidoSinHora) {
     if (!imagenAPrueba) return DecisionArranque::Confirmar;
     if (capturoLectura && conectoBroker) return DecisionArranque::Confirmar;
-    return msDesdeArranque >= plazoMs ? DecisionArranque::Revertir : DecisionArranque::Esperar;
+    if (msDesdeArranque < plazoMs) return DecisionArranque::Esperar;
+    if (!capturoLectura) return DecisionArranque::Revertir;
+    const uint32_t retenido = msRetenidoSinHora > msDesdeArranque ? msDesdeArranque : msRetenidoSinHora;
+    return (msDesdeArranque - retenido) >= plazoMs ? DecisionArranque::Revertir : DecisionArranque::ProrrogaSinHora;
 }
 
 }  // namespace core

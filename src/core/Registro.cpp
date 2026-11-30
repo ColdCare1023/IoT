@@ -123,6 +123,15 @@ void fijarDS18B20(RegistroLectura& r, const LecturaSensor& lectura) {
     }
 }
 
+static uint16_t saturar16(uint32_t v) { return (uint16_t)(v > 65535u ? 65535u : v); }
+
+void fijarPuerta(RegistroLectura& r, bool mc38Instalado, const LecturaPuerta& puerta) {
+    r.poner(BANDERA_MC38_INSTALADO, mc38Instalado);
+    r.poner(BANDERA_PUERTA_ABIERTA, mc38Instalado && puerta.huboApertura);
+    r.puertaAbiertaS = mc38Instalado ? saturar16(puerta.abiertaEnVentanaS) : 0;
+    r.puertaRachaS = mc38Instalado ? saturar16(puerta.rachaS) : 0;
+}
+
 void fijarSHT31(RegistroLectura& r, const LecturaSHT31& lectura) {
     if (lectura.temperatura.valida()) {
         r.tempShtCenti = aCentesimas(lectura.temperatura.valor);

@@ -109,6 +109,14 @@
 #define DNS_PEOR_BLOQUEO_MS       21000
 #define ACK_LOGICO_TIMEOUT_MS     8000   // espera del acuse del backend tras el PUBACK
 #define CERT_CA_ARCHIVO           "/certs/root_ca.pem"
+// HU-09 esc. 2: sin hora SNTP no se puede comprobar la vigencia del certificado
+// del broker y el CONNECT (que lleva el token) NO sale. Tras este tope sin hora
+// el nodo lo registra en el log y fuerza otra consulta SNTP, y lo repite cada
+// tope; sigue SIN conectar (no hay excepción) y las lecturas, en LittleFS.
+// Mínimo 60 s (core::ESPERA_HORA_TOPE_MINIMO_MS): un valor menor no compila.
+#ifndef TLS_ESPERA_HORA_TOPE_MS
+  #define TLS_ESPERA_HORA_TOPE_MS   300000UL
+#endif
 // Buffer de lectura y de escritura de lwmqtt (cada uno). Un PUBLISH entero
 // (cabecera + tópico + carga) debe caber: el `estado_nodo` de peor caso, con
 // device_id de 50 caracteres, ocupa ~1,2 KB desde la v1.2.1
@@ -143,7 +151,50 @@
 #define BUFFER_UMBRAL_AVISO_PCT       80
 #define BUFFER_UMBRAL_REARME_PCT      70
 #define BUFFER_MAX_CUARENTENA         250
+// HU-07 esc. 1: pasadas las 250 nominales, el desborde de la cuarentena no
+// tiene tope de entradas: usa el espacio físico que sobra en LittleFS tras la
+// reserva y los bloques que la cola necesita para su capacidad nominal (ver
+// core::ColaLecturas::cuarentenarCabeza y partitions.csv).
 #define BUFFER_RESERVA_BYTES          (16 * 1024)
+// HU-07 esc. 1 / ADR-02. DECISIÓN PROVISIONAL, pendiente de ratificar con el
+// asesor: 1 = sin sitio en la cuarentena ni en su desborde, el registro se
+// RETIENE en su segmento (/tt/retenidos.bin) en vez de borrarse; la FIFO sigue
+// y el segmento cede su sitio solo si una lectura nueva lo necesita (entonces
+// se cuenta como descartado en NVS). 0 = política previa: descartar con
+// evidencia en NVS.
+#ifndef BUFFER_RETENER_SIN_ESPACIO
+  #define BUFFER_RETENER_SIN_ESPACIO 1
+#endif
+#define BUFFER_MAX_SEGMENTOS_RETENIDOS 30   // <= core::MAX_SEGMENTOS_RETENIDOS (32)
+// HU-06 esc. 2: reintentos del montaje de LittleFS antes de considerarlo
+// fallido; la evidencia va a NVS antes de formatear.
+#define BUFFER_INTENTOS_MONTAJE       3
+#define BUFFER_ESPERA_MONTAJE_MS      250
+// HU-06 esc. 2. DECISIÓN PROVISIONAL, pendiente de ratificar con el asesor:
+// 1 = si no monta tras los reintentos se formatea la partición ENTERA
+// (continuidad del monitoreo); ANTES se guarda en NVS la evidencia y un volcado
+// acotado de los bloques 0 y 1 (superbloque de LittleFS, 512 B leídos con
+// esp_partition_read, que descifra en `produccion`), exportable con el comando
+// `volcado`. Lo que hubiera en la cola se pierde igual: el volcado conserva la
+// evidencia del fallo; los registros válidos se RESCATAN en crudo antes de
+// formatear (ver BUFFER_MAX_RESCATE_CRUDO) y vuelven a la cola. 0 = no se
+// formatea (el nodo opera sin buffer y cuenta cada lectura como perdida; el
+// volcado también se guarda).
+// Los reintentos ayudan ante un fallo transitorio, rara vez ante un
+// superbloque dañado (fallo determinista).
+#ifndef BUFFER_FORMATEAR_SI_NO_MONTA
+  #define BUFFER_FORMATEAR_SI_NO_MONTA 1
+#endif
+// HU-06 esc. 2. DECISIÓN PROVISIONAL, pendiente de ratificar con el asesor:
+// antes de formatear se recorre la partición en crudo (esp_partition_read) y
+// se conservan en RAM los N registros válidos más recientes (CRC32 correcto,
+// sin repetir boot_id/seq_no); tras formatear vuelven a la cola en orden FIFO.
+// Solo se descarta lo que falla el CRC (contado en el evento `arranque`). N está
+// acotado por RAM (40 B c/u, al arrancar, antes de WiFi/TLS): 768 ≈ 2 h a 10 s.
+// Lo que no cabe queda contado (`fs_rescate_fuera_de_tope`). 0 = sin rescate.
+#ifndef BUFFER_MAX_RESCATE_CRUDO
+  #define BUFFER_MAX_RESCATE_CRUDO 768
+#endif
 #define DRENAJE_MAX_POR_CICLO         20
 
 // Pausa entre intentos de drenaje cuando el backend no acusa (backoff propio,

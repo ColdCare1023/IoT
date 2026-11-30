@@ -2,6 +2,7 @@
 
 #include <LittleFS.h>
 #include <Preferences.h>
+#include <esp_partition.h>
 
 #include <cstdlib>
 
@@ -9,7 +10,10 @@
 
 static const char* const DIR_BASE = "/tt";
 static const char* const DIR_COLA = "/tt/q";
-static const char* const RUTA_CUARENTENA = "/tt/cuarentena.bin";
+// HU-07 esc. 1: entradas v2 (96 B, con el motivo del backend). La v1 (44 B)
+// de un firmware previo queda intacta en su archivo y se exporta igual.
+static const char* const RUTA_CUARENTENA = "/tt/cuarentena2.bin";
+static const char* const RUTA_CUARENTENA_V1 = "/tt/cuarentena.bin";
 
 static core::ConfigCola configCola() {
     core::ConfigCola c;
@@ -19,6 +23,8 @@ static core::ConfigCola configCola() {
     c.umbralRearmePct = BUFFER_UMBRAL_REARME_PCT;
     c.maxRegistrosCuarentena = BUFFER_MAX_CUARENTENA;
     c.reservaBytesLibres = BUFFER_RESERVA_BYTES;
+    c.retenerSinEspacio = BUFFER_RETENER_SIN_ESPACIO != 0;
+    c.maxSegmentosRetenidos = BUFFER_MAX_SEGMENTOS_RETENIDOS;
     return c;
 }
 
@@ -127,6 +133,14 @@ size_t BufferLittleFS::AlmacenLittleFS::anexarCuarentena(const uint8_t* datos, s
     return escritos;
 }
 
+bool BufferLittleFS::AlmacenLittleFS::leerCuarentena(size_t desplazamiento, uint8_t* datos, size_t longitud) {
+    File f = LittleFS.open(RUTA_CUARENTENA, "r");
+    if (!f) return false;
+    const bool ok = f.seek(desplazamiento) && f.read(datos, longitud) == longitud;
+    f.close();
+    return ok;
+}
+
 size_t BufferLittleFS::AlmacenLittleFS::bytesLibres() {
     const size_t total = LittleFS.totalBytes();
     const size_t usados = LittleFS.usedBytes();
@@ -144,42 +158,20 @@ static uint32_t leerU32(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-bool BufferLittleFS::PerdidasNVS::cargar(core::EstadoPerdidas& e) {
-    uint8_t b[44];
+// Formato y política de las dos claves (PER1 intacta + `cuar_desc`, por el
+// rollback OTA): core::PerdidasEnClaves. Aquí solo el acceso a NVS.
+size_t BufferLittleFS::ClavesNVS::leer(const char* clave, uint8_t* datos, size_t maximo) {
     Preferences nvs;
-    if (!nvs.begin(NVS_NAMESPACE, true)) return false;
-    const size_t n = nvs.getBytes("perdidas", b, sizeof(b));
+    if (!nvs.begin(NVS_NAMESPACE, true)) return 0;
+    const size_t n = nvs.isKey(clave) ? nvs.getBytes(clave, datos, maximo) : 0;
     nvs.end();
-    if (n != sizeof(b) || b[0] != 'P' || b[1] != 'E' || b[2] != 'R' || b[3] != '1') return false;
-    if (core::crc32(b, 40) != leerU32(&b[40])) return false;
-    e.total = leerU32(&b[4]);
-    e.episodio = leerU32(&b[8]);
-    e.episodioAbierto = leerU32(&b[12]) != 0;
-    e.desdeBoot = leerU32(&b[16]);
-    e.desdeSeq = leerU32(&b[20]);
-    e.desdeEpoch = leerU32(&b[24]);
-    e.hastaBoot = leerU32(&b[28]);
-    e.hastaSeq = leerU32(&b[32]);
-    e.hastaEpoch = leerU32(&b[36]);
-    return true;
+    return n;
 }
 
-bool BufferLittleFS::PerdidasNVS::guardar(const core::EstadoPerdidas& e) {
-    uint8_t b[44];
-    b[0] = 'P'; b[1] = 'E'; b[2] = 'R'; b[3] = '1';
-    ponerU32(&b[4], e.total);
-    ponerU32(&b[8], e.episodio);
-    ponerU32(&b[12], e.episodioAbierto ? 1u : 0u);
-    ponerU32(&b[16], e.desdeBoot);
-    ponerU32(&b[20], e.desdeSeq);
-    ponerU32(&b[24], e.desdeEpoch);
-    ponerU32(&b[28], e.hastaBoot);
-    ponerU32(&b[32], e.hastaSeq);
-    ponerU32(&b[36], e.hastaEpoch);
-    ponerU32(&b[40], core::crc32(b, 40));
+bool BufferLittleFS::ClavesNVS::escribir(const char* clave, const uint8_t* datos, size_t longitud) {
     Preferences nvs;
     if (!nvs.begin(NVS_NAMESPACE, false)) return false;
-    const bool ok = nvs.putBytes("perdidas", b, sizeof(b)) == sizeof(b);
+    const bool ok = nvs.putBytes(clave, datos, longitud) == longitud;
     nvs.end();
     return ok;
 }
@@ -188,27 +180,165 @@ bool BufferLittleFS::PerdidasNVS::guardar(const core::EstadoPerdidas& e) {
 // BufferLittleFS
 // =========================================================================
 
+// =========================================================================
+// Sello de hora del primer envío (HU-11 esc. 2)
+// =========================================================================
+
+bool BufferLittleFS::SelloLittleFS::cargar(uint8_t datos[core::TAM_SELLO_ENVIO]) {
+    xSemaphoreTakeRecursive(_m, portMAX_DELAY);
+    const bool ok = _almacen.leerMeta("sello", datos, core::TAM_SELLO_ENVIO);
+    xSemaphoreGiveRecursive(_m);
+    return ok;
+}
+
+bool BufferLittleFS::SelloLittleFS::guardar(const uint8_t datos[core::TAM_SELLO_ENVIO]) {
+    xSemaphoreTakeRecursive(_m, portMAX_DELAY);
+    const bool ok = _almacen.escribirMeta("sello", datos, core::TAM_SELLO_ENVIO);
+    xSemaphoreGiveRecursive(_m);
+    return ok;
+}
+
 BufferLittleFS::BufferLittleFS()
     : _mutex(xSemaphoreCreateRecursiveMutex()),
       _cerrojo(_mutex),
+      _perdidas(_clavesNvs),
+      _sello(_mutex, _almacen),
       _cola(_almacen, _perdidas, configCola()) {}
 
-bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe) {
+// =========================================================================
+// Montaje con reintentos y evidencia (HU-06 esc. 2)
+// =========================================================================
+
+bool BufferLittleFS::LittleFSMontaje::hayParticion() {
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                    LITTLEFS_ETIQUETA_PARTICION) != nullptr;
+}
+
+bool BufferLittleFS::LittleFSMontaje::montar() {
+    return LittleFS.begin(false, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION);
+}
+
+bool BufferLittleFS::LittleFSMontaje::formatearYMontar() {
+    return LittleFS.begin(true, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION);
+}
+
+// HU-06 esc. 2: lectura en crudo para el volcado previo al formateo. Con Flash
+// Encryption (`produccion`) esp_partition_read descifra una partición cifrada.
+size_t BufferLittleFS::LittleFSMontaje::bytesParticion() {
+    const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                                        LITTLEFS_ETIQUETA_PARTICION);
+    return p == nullptr ? 0 : p->size;
+}
+
+bool BufferLittleFS::LittleFSMontaje::leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) {
+    const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                                        LITTLEFS_ETIQUETA_PARTICION);
+    if (p == nullptr || desplazamiento + longitud > p->size) return false;
+    return esp_partition_read(p, desplazamiento, datos, longitud) == ESP_OK;
+}
+
+// "fs_volcado" (532 B, ver core::codificarVolcadoMontaje): se sobrescribe con
+// el último fallo de montaje. NVS va cifrado en `produccion`.
+bool BufferLittleFS::EvidenciaMontajeNVS::guardarVolcado(const uint8_t datos[core::TAM_VOLCADO_MONTAJE]) {
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, false)) return false;
+    const bool ok = nvs.putBytes("fs_volcado", datos, core::TAM_VOLCADO_MONTAJE) == core::TAM_VOLCADO_MONTAJE;
+    nvs.end();
+    return ok;
+}
+
+bool BufferLittleFS::leerVolcadoMontaje(uint8_t datos[core::TAM_VOLCADO_MONTAJE]) {
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, true)) return false;
+    const size_t n = nvs.getBytes("fs_volcado", datos, core::TAM_VOLCADO_MONTAJE);
+    nvs.end();
+    return n == core::TAM_VOLCADO_MONTAJE;
+}
+
+// "fs_montaje" (28 B): 'F''S''M''1', 5 contadores y CRC32 de los bytes 0..23.
+bool BufferLittleFS::EvidenciaMontajeNVS::cargar(core::EvidenciaMontaje& e) {
+    uint8_t b[28];
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, true)) return false;
+    const size_t n = nvs.getBytes("fs_montaje", b, sizeof(b));
+    nvs.end();
+    if (n != sizeof(b) || b[0] != 'F' || b[1] != 'S' || b[2] != 'M' || b[3] != '1') return false;
+    if (core::crc32(b, 24) != leerU32(&b[24])) return false;
+    e.formateos = leerU32(&b[4]);
+    e.ultimoFormateoBoot = leerU32(&b[8]);
+    e.montajesConReintento = leerU32(&b[12]);
+    e.montajesFallidos = leerU32(&b[16]);
+    e.fallosUltimoEpisodio = leerU32(&b[20]);
+    return true;
+}
+
+bool BufferLittleFS::EvidenciaMontajeNVS::guardar(const core::EvidenciaMontaje& e) {
+    uint8_t b[28];
+    b[0] = 'F'; b[1] = 'S'; b[2] = 'M'; b[3] = '1';
+    ponerU32(&b[4], e.formateos);
+    ponerU32(&b[8], e.ultimoFormateoBoot);
+    ponerU32(&b[12], e.montajesConReintento);
+    ponerU32(&b[16], e.montajesFallidos);
+    ponerU32(&b[20], e.fallosUltimoEpisodio);
+    ponerU32(&b[24], core::crc32(b, 24));
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, false)) return false;
+    const bool ok = nvs.putBytes("fs_montaje", b, sizeof(b)) == sizeof(b);
+    nvs.end();
+    return ok;
+}
+
+bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint32_t bootId) {
     formateado = false;
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
 
-    if (!LittleFS.begin(false, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION)) {
-        LOG_E("Buffer", "No se pudo montar LittleFS: se formatea la particion.");
-        if (!LittleFS.begin(true, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION)) {
-            xSemaphoreGiveRecursive(_mutex);
-            return false;
-        }
-        formateado = true;
+    LittleFSMontaje fs;
+    EvidenciaMontajeNVS evidencia;
+    core::PoliticaMontaje politica;
+    politica.intentos = BUFFER_INTENTOS_MONTAJE;
+    politica.esperaMs = BUFFER_ESPERA_MONTAJE_MS;
+    politica.formatearSiNoMonta = BUFFER_FORMATEAR_SI_NO_MONTA != 0;
+    politica.maxRescate = BUFFER_MAX_RESCATE_CRUDO;
+    _informeFS = core::montarSistemaArchivos(fs, evidencia, bootId, politica);
+    if (_informeFS.intentosFallidos > 0) {
+        LOG_E("Buffer", "LittleFS no monto en %lu intento(s): %s (evidencia en NVS: %s, formateos=%lu).",
+              (unsigned long)_informeFS.intentosFallidos, core::nombreResultadoMontaje(_informeFS.resultado),
+              _informeFS.evidenciaPersistida ? "si" : "NO", (unsigned long)_informeFS.evidencia.formateos);
     }
+    if (_informeFS.resultado == core::ResultadoMontaje::Formateado ||
+        _informeFS.resultado == core::ResultadoMontaje::Fallido) {
+        LOG_E("Buffer", "Volcado de la particion antes de formatear: %s (%lu B; comando 'volcado').",
+              _informeFS.volcadoGuardado ? "guardado en NVS" : "NO guardado",
+              (unsigned long)_informeFS.volcadoBytes);
+    }
+    if (_informeFS.resultado != core::ResultadoMontaje::Montado &&
+        _informeFS.resultado != core::ResultadoMontaje::Formateado) {
+        LOG_E("Buffer", "LittleFS sin montar (%s): no se formatea%s.",
+              core::nombreResultadoMontaje(_informeFS.resultado),
+              _informeFS.resultado == core::ResultadoMontaje::SinParticion ? " (no hay particion)" : "");
+        // HU-06 esc. 3: cada lectura se contará como perdida; el contador
+        // sigue el histórico de NVS en vez de reescribirlo desde cero.
+        _cola.cargarPerdidas();
+        xSemaphoreGiveRecursive(_mutex);
+        return false;
+    }
+    formateado = _informeFS.resultado == core::ResultadoMontaje::Formateado;
     if (!LittleFS.exists(DIR_BASE)) LittleFS.mkdir(DIR_BASE);
     if (!LittleFS.exists(DIR_COLA)) LittleFS.mkdir(DIR_COLA);
 
     informe = _cola.montar();
+    // HU-06 esc. 2: lo rescatado en crudo antes de formatear vuelve a la cola.
+    if (formateado) {
+        _rescatadosRepuestos = (uint32_t)core::reponerRescatados(_cola, _informeFS.rescatados);
+        LOG_E("Buffer", "Rescate en crudo antes de formatear: %lu valido(s) repuesto(s) de %lu, %lu con CRC "
+                        "invalido, %lu fuera de tope%s.",
+              (unsigned long)_rescatadosRepuestos, (unsigned long)_informeFS.rescatados.size(),
+              (unsigned long)_informeFS.rescateCorruptos, (unsigned long)_informeFS.rescateFueraDeTope,
+              _informeFS.rescateCompleto ? "" : " (lectura incompleta)");
+        informe.pendientes = _cola.pendientes();
+    }
+    _informeFS.rescatadosHallados = (uint32_t)_informeFS.rescatados.size();
+    std::vector<core::RegistroLectura>().swap(_informeFS.rescatados);  // libera la RAM
     xSemaphoreGiveRecursive(_mutex);
 
     LOG_I("Buffer", "Montado: %lu pendientes en %lu segmentos, %u%% ocupado, %u KB libres.",
@@ -223,10 +353,11 @@ bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe) {
         LOG_E("Buffer", "Cursor ilegible: se reenviara desde el inicio (el backend deduplica).");
     }
     // Una tabla de particiones con LittleFS menor que la necesaria satura la
-    // cola antes de su capacidad nominal: se avisa en vez de descubrirlo en campo.
-    const size_t minimo = core::bytesMinimosParticion(configCola());
+    // cola antes de su capacidad nominal o deja sin sitio a la cuarentena
+    // nominal: se avisa en vez de descubrirlo en campo.
+    const size_t minimo = core::bytesMinimosParticionConCuarentena(configCola());
     if (bytesTotales() < minimo) {
-        LOG_E("Buffer", "LittleFS de %u KB < %u KB necesarios para %lu lecturas: la cola se saturara antes.",
+        LOG_E("Buffer", "LittleFS de %u KB < %u KB necesarios para %lu lecturas y la cuarentena nominal.",
               (unsigned)(bytesTotales() / 1024), (unsigned)(minimo / 1024), (unsigned long)capacidad());
     }
     return true;
@@ -240,15 +371,75 @@ core::ResultadoGuardado BufferLittleFS::guardar(const core::RegistroLectura& reg
 }
 
 core::ResultadoGuardado BufferLittleFS::guardarLote(const core::RegistroLectura* registros, size_t n,
-                                                    size_t& guardados) {
+                                                    size_t& guardados, core::ContarPerdidas contar) {
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
-    const core::ResultadoGuardado r = _cola.guardarLote(registros, n, guardados);
+    const core::ResultadoGuardado r = _cola.guardarLote(registros, n, guardados, contar);
     xSemaphoreGiveRecursive(_mutex);
     return r;
 }
 
 core::ResumenDrenaje BufferLittleFS::drenar(core::Transmisor& transmisor, int maxPorCiclo) {
     return core::drenar(_cola, transmisor, maxPorCiclo, &_cerrojo);
+}
+
+uint32_t BufferLittleFS::entradasCuarentenaV1() {
+    xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+    uint32_t n = 0;
+    if (LittleFS.exists(RUTA_CUARENTENA_V1)) {
+        File f = LittleFS.open(RUTA_CUARENTENA_V1, "r");
+        if (f) {
+            n = (uint32_t)(f.size() / core::TAM_ENTRADA_CUARENTENA_V1);
+            f.close();
+        }
+    }
+    xSemaphoreGiveRecursive(_mutex);
+    return n;
+}
+
+uint32_t BufferLittleFS::exportarCuarentena(uint32_t desde, uint32_t n, void (*linea)(const std::string&)) {
+    // Índice único: primero las v2, detrás las v1 heredadas y al final los
+    // retenidos en su segmento (ADR-02, detalle `retenido_en_cola`). El mutex
+    // se toma por entrada: exportar no puede frenar la captura.
+    xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+    const uint32_t v2 = _cola.entradasCuarentena();
+    xSemaphoreGiveRecursive(_mutex);
+    const uint32_t v1 = entradasCuarentenaV1();
+    uint32_t exportadas = 0;
+    for (uint32_t i = desde; exportadas < n; ++i) {
+        if (i >= v2 + v1) {
+            uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+            xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+            const bool ok = _cola.leerRetenido(i - v2 - v1, entrada);
+            xSemaphoreGiveRecursive(_mutex);
+            if (!ok) break;
+            linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        } else if (i < v2) {
+            uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+            xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+            const bool ok = _cola.leerEntradaCuarentena(i, entrada);
+            xSemaphoreGiveRecursive(_mutex);
+            if (!ok) break;
+            linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        } else {
+            // Cuarentena v1 de un firmware previo: solo lectura, nunca se reescribe.
+            uint8_t entrada[core::TAM_ENTRADA_CUARENTENA_V1];
+            xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+            bool ok = false;
+            if (LittleFS.exists(RUTA_CUARENTENA_V1)) {
+                File f = LittleFS.open(RUTA_CUARENTENA_V1, "r");
+                if (f) {
+                    ok = f.seek((size_t)(i - v2) * sizeof(entrada)) &&
+                         f.read(entrada, sizeof(entrada)) == sizeof(entrada);
+                    f.close();
+                }
+            }
+            xSemaphoreGiveRecursive(_mutex);
+            if (!ok) break;
+            linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        }
+        ++exportadas;
+    }
+    return exportadas;
 }
 
 uint32_t BufferLittleFS::descartarPendientes(void (*entreTandas)()) {
@@ -286,6 +477,10 @@ uint8_t BufferLittleFS::ocupacionPct() { CON_MUTEX(_cola.ocupacionPct()); }
 uint32_t BufferLittleFS::capacidad() { CON_MUTEX(_cola.capacidadRegistros()); }
 uint32_t BufferLittleFS::cuarentenados() { CON_MUTEX(_cola.cuarentenados()); }
 uint32_t BufferLittleFS::cuarentenaDesbordada() { CON_MUTEX(_cola.cuarentenaDesbordada()); }
+uint32_t BufferLittleFS::entradasCuarentena() { CON_MUTEX(_cola.entradasCuarentena()); }
+uint32_t BufferLittleFS::cuarentenaEnDesborde() { CON_MUTEX(_cola.cuarentenaEnDesborde()); }
+uint32_t BufferLittleFS::retenidosEnCola() { CON_MUTEX(_cola.retenidosEnCola()); }
+uint32_t BufferLittleFS::retenidosDesalojados() { CON_MUTEX(_cola.retenidosDesalojados()); }
 uint32_t BufferLittleFS::erroresEscritura() { CON_MUTEX(_cola.erroresEscritura()); }
 core::EstadoPerdidas BufferLittleFS::perdidas() { CON_MUTEX(_cola.perdidas()); }
 size_t BufferLittleFS::bytesLibres() { CON_MUTEX(_almacen.bytesLibres()); }

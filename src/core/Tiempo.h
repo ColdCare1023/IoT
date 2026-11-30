@@ -67,6 +67,14 @@ DecisionSincronizacion evaluarSincronizacion(const BaseTiempo& vigente, uint32_t
                                              uint32_t uptimeS,
                                              uint32_t toleranciaS = TOLERANCIA_SALTO_RELOJ_S);
 
+/// HU-11 esc. 2: hora de una lectura tal como se resolvió para publicarla
+/// (`captured_at` = `epoch`, null si `SinSincronizar`). Se fija en el primer
+/// envío y se reutiliza en los reintentos (ver `core::SelloEnvio`).
+struct SelloTiempo {
+    uint32_t epoch = 0;
+    CalidadTiempo calidad = CalidadTiempo::SinSincronizar;
+};
+
 /// Resuelve la hora de una lectura. `epochCaptura` es 0 si no había SNTP al
 /// capturar. Devuelve la calidad y, si aplica, la época en `epochSalida`.
 CalidadTiempo resolverTiempo(uint32_t epochCaptura, uint32_t bootIdLectura,
