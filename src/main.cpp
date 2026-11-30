@@ -1409,6 +1409,14 @@ void setup() {
         d.booleano("fs_evidencia_persistida", fs.evidenciaPersistida);
         d.booleano("fs_volcado_guardado", fs.volcadoGuardado);  // antes de formatear
         d.sinSigno("fs_volcado_bytes", fs.volcadoBytes);
+        // HU-06 esc. 2: registros válidos rescatados en crudo antes de formatear.
+        if (formateado) {
+            d.sinSigno("fs_rescatados", fs.rescatadosHallados);
+            d.sinSigno("fs_rescatados_repuestos", buffer.rescatadosRepuestos());
+            d.sinSigno("fs_rescate_crc_invalido", fs.rescateCorruptos);
+            d.sinSigno("fs_rescate_fuera_de_tope", fs.rescateFueraDeTope);
+            d.booleano("fs_rescate_completo", fs.rescateCompleto);
+        }
         d.booleano("consola_protegida", g_aprovisionadoAlArrancar && !g_huellaServicio.isEmpty());
         d.cadena("particion", particionEnEjecucion());  // IOT-004
         d.booleano("certificado_cliente", mqtt.certificadoCliente());  // IOT-006

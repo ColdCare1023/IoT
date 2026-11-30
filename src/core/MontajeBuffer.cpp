@@ -1,5 +1,6 @@
 #include "MontajeBuffer.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "Json.h"
@@ -91,6 +92,65 @@ static void volcarParticion(SistemaArchivos& fs, PersistenciaMontaje& persistenc
     inf.volcadoBytes = v.bytesLeidos;
 }
 
+/// HU-06 esc. 2: sin montar no hay archivos, pero cada registro lleva su
+/// marca y su CRC32. Se recorre la partición en crudo (bloques de 4 KB más el
+/// solape de un registro, porque un archivo pequeño vive suelto dentro de los
+/// metadatos) y se conservan los `max` válidos más recientes, sin repetir
+/// identidad (LittleFS deja copias viejas al copiar en escritura). Lo que
+/// falla el CRC es lo único que se descarta, y queda contado.
+static void rescatarEnCrudo(SistemaArchivos& fs, uint32_t max, InformeMontajeFS& inf) {
+    const size_t total = fs.bytesParticion();
+    if (max == 0 || total < TAM_REGISTRO) return;
+    auto clave = [](const RegistroLectura& r) { return ((uint64_t)r.bootId << 32) | r.seqNo; };
+    auto masReciente = [&](const RegistroLectura& a, const RegistroLectura& b) { return clave(a) > clave(b); };
+    auto mismaIdentidad = [&](const RegistroLectura& a, const RegistroLectura& b) { return clave(a) == clave(b); };
+    std::vector<RegistroLectura>& v = inf.rescatados;
+    v.clear();
+    v.reserve((size_t)max + 256);  // sin realojar a mitad del recorrido (pico de RAM acotado)
+    // Sin repetidos y como mucho `max`: lo que sobra cuenta como fuera de tope.
+    auto compactar = [&]() {
+        std::sort(v.begin(), v.end(), masReciente);
+        v.erase(std::unique(v.begin(), v.end(), mismaIdentidad), v.end());
+        if (v.size() > max) {
+            inf.rescateFueraDeTope += (uint32_t)(v.size() - max);
+            v.resize(max);
+        }
+    };
+    const size_t paso = VOLCADO_TAM_BLOQUE_FS;
+    std::vector<uint8_t> buf(paso + TAM_REGISTRO - 1);
+    bool completo = true;
+    for (size_t desde = 0; desde < total; desde += paso) {
+        const size_t largo = std::min(buf.size(), total - desde);
+        if (largo < TAM_REGISTRO) break;
+        if (!fs.leerCrudo(desde, buf.data(), largo)) {
+            completo = false;
+            continue;
+        }
+        // Solo los que empiezan en este tramo; el solape es para el que cruza el borde.
+        const size_t ultimoInicio = std::min(paso, largo - TAM_REGISTRO + 1);
+        for (size_t i = 0; i < ultimoInicio; ++i) {
+            if (buf[i] != 'T' || buf[i + 1] != 'R' || buf[i + 2] != VERSION_FORMATO_REGISTRO) continue;
+            RegistroLectura r;
+            if (!decodificarRegistro(&buf[i], r)) {
+                inf.rescateCorruptos++;
+                continue;
+            }
+            v.push_back(r);
+            if (v.size() >= (size_t)max + 256) compactar();
+        }
+    }
+    compactar();
+    std::reverse(v.begin(), v.end());  // orden FIFO: (boot_id, seq_no) ascendente
+    inf.rescateCompleto = completo;
+}
+
+size_t reponerRescatados(ColaLecturas& cola, const std::vector<RegistroLectura>& rescatados) {
+    if (rescatados.empty()) return 0;
+    size_t guardados = 0;
+    cola.guardarLote(rescatados.data(), rescatados.size(), guardados);
+    return guardados;
+}
+
 const char* nombreResultadoMontaje(ResultadoMontaje r) {
     switch (r) {
         case ResultadoMontaje::Montado:      return "montado";
@@ -136,6 +196,9 @@ InformeMontajeFS montarSistemaArchivos(SistemaArchivos& fs, PersistenciaMontaje&
         inf.resultado = ResultadoMontaje::Fallido;
         return inf;
     }
+
+    // HU-06 esc. 2: los registros válidos se leen en crudo ANTES de formatear.
+    rescatarEnCrudo(fs, politica.maxRescate, inf);
 
     // La evidencia va ANTES de formatear: si el nodo se corta durante el
     // formateo, o el evento `arranque` nunca llega a publicarse, queda en NVS.

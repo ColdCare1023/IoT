@@ -4,6 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
+
+#include "ColaLecturas.h"
+#include "Registro.h"
 
 namespace core {
 
@@ -41,9 +45,15 @@ namespace core {
  * Los reintentos cubren un fallo transitorio; ante un superbloque dañado
  * (fallo determinista) rara vez ayudan.
  *
- * Límite: con el sistema de archivos sin montar no se puede distinguir
- * archivo por archivo cuál está corrupto (eso lo hace `ColaLecturas::montar`
- * una vez montado); el descarte selectivo solo aplica a un volumen que monta.
+ *   5. Antes de formatear se RESCATAN en crudo los registros válidos (marca,
+ *      versión y CRC32 de cada registro de 40 B), hasta `maxRescate` (los más
+ *      recientes, sin repetir identidad, en orden FIFO). Solo se descarta lo
+ *      que falla el CRC. Tras formatear vuelven a la cola (`reponerRescatados`).
+ *      Decisión provisional, pendiente de ratificar con el asesor.
+ *
+ * Límite: con el sistema de archivos sin montar no se distinguen archivos,
+ * sino registros; por encima de `maxRescate` los más antiguos se pierden
+ * (contados en `rescateFueraDeTope`).
  */
 
 /// Operaciones del sistema de archivos que necesita el montaje.
@@ -56,6 +66,8 @@ public:
     virtual void esperar(uint32_t ms) = 0;
     /// Lectura en crudo de la partición (sin montar). false si no se pudo.
     virtual bool leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) = 0;
+    /// Tamaño de la partición para el rescate en crudo (0 = no se rescata).
+    virtual size_t bytesParticion() { return 0; }
 };
 
 /// HU-06 esc. 2: volcado acotado de la partición antes de formatear.
@@ -106,6 +118,9 @@ struct PoliticaMontaje {
     uint32_t esperaMs = 250;
     bool formatearSiNoMonta = true;  ///< decisión provisional (ver arriba)
     bool volcarAntesDeFormatear = true;
+    /// HU-06 esc. 2: registros válidos que se rescatan en crudo antes de
+    /// formatear (RAM acotada; 0 = sin rescate). Ver `montarSistemaArchivos`.
+    uint32_t maxRescate = 0;
 };
 
 struct InformeMontajeFS {
@@ -117,10 +132,27 @@ struct InformeMontajeFS {
     /// HU-06 esc. 2: el volcado acotado quedó en NVS (solo si no montó).
     bool volcadoGuardado = false;
     uint32_t volcadoBytes = 0;
+    /// HU-06 esc. 2: registros válidos (CRC correcto) hallados en crudo antes
+    /// de formatear, sin repetir identidad y en orden (boot_id, seq_no).
+    /// `BufferLittleFS` los vuelve a guardar en la cola recién formateada.
+    std::vector<RegistroLectura> rescatados;
+    uint32_t rescateCorruptos = 0;    ///< con marca de registro pero CRC inválido
+    /// Válidos que no cupieron en `maxRescate` (cota superior: la copia vieja
+    /// de uno que no cupo puede contarse otra vez).
+    uint32_t rescateFueraDeTope = 0;
+    bool rescateCompleto = false;     ///< se leyó toda la partición
+    /// Cuántos había en `rescatados` (BufferLittleFS libera el vector al reponerlos).
+    uint32_t rescatadosHallados = 0;
 };
 
 InformeMontajeFS montarSistemaArchivos(SistemaArchivos& fs, PersistenciaMontaje& persistencia, uint32_t bootId,
                                        const PoliticaMontaje& politica);
+
+/// HU-06 esc. 2: vuelve a guardar en la cola (recién formateada) los
+/// registros rescatados en crudo, en orden FIFO. Devuelve cuántos quedaron.
+/// Se reenvían: lo que ya tenía acuse vuelve del backend como `duplicate`
+/// (HU-11) y se libera; un rescatado que estaba en cuarentena vuelve a ella.
+size_t reponerRescatados(ColaLecturas& cola, const std::vector<RegistroLectura>& rescatados);
 
 }  // namespace core
 

@@ -117,4 +117,5 @@ Otros comandos: `estado`, `rssi` (protocolo C-5), `ayuda`.
 | `BUFFER_MAX_SEGMENTOS` | `300` | Reducir solo para pruebas de saturación |
 | `BUFFER_RETENER_SIN_ESPACIO` | `1` | HU-07 esc. 1 (ADR-02). *Decisión provisional, pendiente de ratificar con el asesor*: sin sitio en la cuarentena, el registro se retiene en su segmento en vez de borrarse; `0` vuelve a descartarlo con evidencia en NVS |
 | `BUFFER_FORMATEAR_SI_NO_MONTA` | `1` | HU-06 esc. 2. *Decisión provisional, pendiente de ratificar con el asesor*: formatear si LittleFS no monta, después de guardar en NVS la evidencia y un volcado del superbloque (comando `volcado`); `0` no formatea |
+| `BUFFER_MAX_RESCATE_CRUDO` | `768` | HU-06 esc. 2. *Decisión provisional, pendiente de ratificar con el asesor*: antes de formatear se rescatan en crudo los registros válidos más recientes (CRC32) y vuelven a la cola; `0` sin rescate |
 | `LOG_NIVEL_INFO` | `1` | `0` silencia `LOG_I` (`[CAP]` y `[BOOT]` se mantienen) |

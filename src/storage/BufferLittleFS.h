@@ -32,6 +32,8 @@ public:
     /// silencio: `formateado` y `informeSistemaArchivos()` van al evento `arranque`.
     bool begin(bool& formateado, core::InformeMontaje& informe, uint32_t bootId);
     const core::InformeMontajeFS& informeSistemaArchivos() const { return _informeFS; }
+    /// HU-06 esc. 2: registros rescatados en crudo que volvieron a la cola tras formatear.
+    uint32_t rescatadosRepuestos() const { return _rescatadosRepuestos; }
     /// HU-06 esc. 2 (comando `volcado`): el último volcado acotado de la
     /// partición, guardado en NVS antes de formatear. false si no hay.
     static bool leerVolcadoMontaje(uint8_t datos[core::TAM_VOLCADO_MONTAJE]);
@@ -109,6 +111,7 @@ private:
         bool formatearYMontar() override;
         void esperar(uint32_t ms) override { delay(ms); }
         bool leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) override;
+        size_t bytesParticion() override;
     };
 
     class EvidenciaMontajeNVS : public core::PersistenciaMontaje {
@@ -153,6 +156,7 @@ private:
     SelloLittleFS _sello;
     core::ColaLecturas _cola;
     core::InformeMontajeFS _informeFS;
+    uint32_t _rescatadosRepuestos = 0;  ///< HU-06 esc. 2: rescatados en crudo que volvieron a la cola
 };
 
 #endif  // BUFFER_LITTLEFS_H

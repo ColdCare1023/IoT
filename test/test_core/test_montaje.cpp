@@ -14,8 +14,10 @@
 #include <string>
 #include <vector>
 
+#include "core/ColaLecturas.h"
 #include "core/Consola.h"
 #include "core/MontajeBuffer.h"
+#include "core/Registro.h"
 
 using core::ResultadoMontaje;
 
@@ -38,7 +40,9 @@ public:
     size_t volcadoAlFormatear = 0;  ///< bytes de volcado ya guardados al formatear
     const std::vector<uint8_t>* volcado = nullptr;
 
+    bool borrarAlFormatear = false;  ///< simula que el formateo pisa los datos
     bool hayParticion() override { return particion; }
+    size_t bytesParticion() override { return crudo.size(); }
     bool leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) override {
         lecturasCrudas++;
         if (lecturaFalla || desplazamiento + longitud > crudo.size()) return false;
@@ -50,6 +54,7 @@ public:
         formateos++;
         if (escrituras != nullptr) escriturasAlFormatear = *escrituras;
         if (volcado != nullptr) volcadoAlFormatear = volcado->size();
+        if (borrarAlFormatear) std::fill(crudo.begin(), crudo.end(), (uint8_t)0xFF);
         return formateoMonta;
     }
     void esperar(uint32_t ms) override { esperas.push_back(ms); }
@@ -305,7 +310,98 @@ void test_comando_volcado_exige_desbloqueo(void) {
     TEST_ASSERT_TRUE(core::comandoRequiereDesbloqueo("volcado", ""));
 }
 
+// ── HU-06 esc. 2: rescate en crudo de los registros válidos antes de formatear ──
+
+static core::RegistroLectura registroRescate(uint32_t boot, uint32_t seq) {
+    core::RegistroLectura r;
+    r.bootId = boot;
+    r.seqNo = seq;
+    r.uptimeS = seq * 10;
+    r.capturadoEpoch = 1790350200u + seq * 10;
+    r.poner(core::BANDERA_TIEMPO_SNTP, true);
+    core::fijarDS18B20(r, core::LecturaSensor::ok(5.0f));
+    return r;
+}
+
+static void ponerRegistro(FsGuion& fs, size_t desplazamiento, const core::RegistroLectura& r) {
+    core::codificarRegistro(r, &fs.crudo[desplazamiento]);
+}
+
+/// Con el volumen sin montar no hay archivos, pero los registros siguen en
+/// flash con su CRC: se buscan en crudo (alineados en un bloque de datos o
+/// sueltos dentro de los metadatos) ANTES de formatear, se descartan solo los
+/// que fallan el CRC y las copias repetidas, y se devuelven en orden FIFO.
+void test_sin_montaje_rescata_los_registros_validos_antes_de_formatear(void) {
+    FsGuion fs;
+    fs.crudo.assign(16384, 0xFF);
+    fs.fallosAntesDeMontar = 1000;
+    fs.borrarAlFormatear = true;
+    ponerSuperbloque(fs);
+    ponerRegistro(fs, 2 * 4096 + 0, registroRescate(4, 11));
+    ponerRegistro(fs, 2 * 4096 + 40, registroRescate(4, 12));
+    ponerRegistro(fs, 2 * 4096 + 80, registroRescate(5, 1));
+    ponerRegistro(fs, 3 * 4096 + 123, registroRescate(4, 10));  // suelto (archivo pequeño en metadatos)
+    ponerRegistro(fs, 3 * 4096 + 500, registroRescate(4, 12));  // copia vieja (COW): se ignora
+    ponerRegistro(fs, 3 * 4096 + 900, registroRescate(5, 2));
+    fs.crudo[3 * 4096 + 900 + 20] ^= 0x55;                       // CRC inválido: no se rescata
+    ponerRegistro(fs, 4096 - 20, registroRescate(3, 1));         // cruza el borde de lectura
+    EvidenciaMemoria p;
+    core::PoliticaMontaje politica;
+    politica.maxRescate = 100;
+    const core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, politica);
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Formateado);
+    TEST_ASSERT_EQUAL_UINT32(5, (uint32_t)inf.rescatados.size());
+    const uint32_t esperado[5][2] = {{3, 1}, {4, 10}, {4, 11}, {4, 12}, {5, 1}};
+    for (size_t i = 0; i < 5; ++i) {
+        TEST_ASSERT_EQUAL_UINT32(esperado[i][0], inf.rescatados[i].bootId);
+        TEST_ASSERT_EQUAL_UINT32(esperado[i][1], inf.rescatados[i].seqNo);
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, inf.rescateCorruptos);
+    TEST_ASSERT_EQUAL_UINT32(0, inf.rescateFueraDeTope);
+    TEST_ASSERT_TRUE(inf.rescateCompleto);
+}
+
+/// RAM acotada: si hay más registros válidos que `maxRescate`, se conservan
+/// los más recientes (los que con más probabilidad seguían sin acuse) y lo
+/// que no cupo queda contado.
+void test_rescate_en_crudo_acotado_conserva_los_mas_recientes(void) {
+    FsGuion fs;
+    fs.crudo.assign(16384, 0xFF);
+    fs.fallosAntesDeMontar = 1000;
+    for (uint32_t k = 0; k < 6; ++k) ponerRegistro(fs, 2 * 4096 + k * 40, registroRescate(7, k + 1));
+    EvidenciaMemoria p;
+    core::PoliticaMontaje politica;
+    politica.maxRescate = 2;
+    const core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, politica);
+    TEST_ASSERT_EQUAL_UINT32(2, (uint32_t)inf.rescatados.size());
+    TEST_ASSERT_EQUAL_UINT32(5, inf.rescatados[0].seqNo);
+    TEST_ASSERT_EQUAL_UINT32(6, inf.rescatados[1].seqNo);
+    TEST_ASSERT_EQUAL_UINT32(4, inf.rescateFueraDeTope);
+}
+
+/// Si monta, o si la política no formatea (la partición queda intacta), no
+/// hace falta rescatar nada.
+void test_sin_formateo_no_se_rescata_en_crudo(void) {
+    FsGuion fs;
+    fs.crudo.assign(16384, 0xFF);
+    ponerRegistro(fs, 2 * 4096, registroRescate(7, 1));
+    EvidenciaMemoria p;
+    core::PoliticaMontaje politica;
+    politica.maxRescate = 100;
+    core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, politica);
+    TEST_ASSERT_TRUE(inf.rescatados.empty());
+    fs.fallosAntesDeMontar = 1000;
+    fs.montajes = 0;
+    politica.formatearSiNoMonta = false;
+    inf = core::montarSistemaArchivos(fs, p, 9, politica);
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Fallido);
+    TEST_ASSERT_TRUE(inf.rescatados.empty());
+}
+
 void run_tests_montaje(void) {
+    RUN_TEST(test_sin_montaje_rescata_los_registros_validos_antes_de_formatear);
+    RUN_TEST(test_rescate_en_crudo_acotado_conserva_los_mas_recientes);
+    RUN_TEST(test_sin_formateo_no_se_rescata_en_crudo);
     RUN_TEST(test_sin_montaje_vuelca_el_superbloque_antes_de_formatear);
     RUN_TEST(test_sin_montaje_y_sin_formateo_tambien_vuelca);
     RUN_TEST(test_montaje_correcto_no_vuelca);

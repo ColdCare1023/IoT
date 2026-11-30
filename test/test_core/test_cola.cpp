@@ -12,6 +12,7 @@
 
 #include "core/ColaLecturas.h"
 #include "core/LlenadoBanco.h"
+#include "core/MontajeBuffer.h"
 #include "core/Payload.h"
 
 using core::EstadoCabeza;
@@ -1440,6 +1441,27 @@ void test_descartar_conserva_los_retenidos_del_segmento_de_cabeza(void) {
     TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(1));
 }
 
+/// HU-06 esc. 2: tras formatear, lo rescatado en crudo vuelve a la cola en
+/// orden FIFO y se drena como cualquier pendiente.
+void test_rescatados_vuelven_a_la_cola_en_orden(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ColaLecturas cola(a, p, config(3, 10));
+    cola.montar();
+    std::vector<core::RegistroLectura> rescatados = {lectura(10, 4), lectura(11, 4), lectura(1, 5),
+                                                     lectura(2, 5)};
+    TEST_ASSERT_EQUAL_UINT32(4, (uint32_t)core::reponerRescatados(cola, rescatados));
+    TEST_ASSERT_EQUAL_UINT32(4, cola.pendientes());
+    TransmisorGuion tx;
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(4, (uint32_t)tx.enviados.size());
+    TEST_ASSERT_EQUAL_UINT32(10, tx.enviados[0]);
+    TEST_ASSERT_EQUAL_UINT32(11, tx.enviados[1]);
+    TEST_ASSERT_EQUAL_UINT32(1, tx.enviados[2]);
+    TEST_ASSERT_EQUAL_UINT32(2, tx.enviados[3]);
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)core::reponerRescatados(cola, {}));
+}
+
 void test_descartar_con_la_cola_vacia_no_hace_nada(void) {
     AlmacenMemoria a;
     PerdidasMemoria p;
@@ -1724,6 +1746,7 @@ void run_tests_cola(void) {
     RUN_TEST(test_perdidas_sobreviven_al_reinicio);
     RUN_TEST(test_descartar_por_tandas_respeta_lo_guardado_despues);
     RUN_TEST(test_descartar_conserva_los_retenidos_del_segmento_de_cabeza);
+    RUN_TEST(test_rescatados_vuelven_a_la_cola_en_orden);
     RUN_TEST(test_descartar_con_la_cola_vacia_no_hace_nada);
     RUN_TEST(test_extremos_de_los_pendientes_entre_segmentos);
     RUN_TEST(test_extremos_con_la_cabeza_acusada_y_abierta);

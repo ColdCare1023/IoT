@@ -224,6 +224,12 @@ bool BufferLittleFS::LittleFSMontaje::formatearYMontar() {
 
 // HU-06 esc. 2: lectura en crudo para el volcado previo al formateo. Con Flash
 // Encryption (`produccion`) esp_partition_read descifra una partición cifrada.
+size_t BufferLittleFS::LittleFSMontaje::bytesParticion() {
+    const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                                        LITTLEFS_ETIQUETA_PARTICION);
+    return p == nullptr ? 0 : p->size;
+}
+
 bool BufferLittleFS::LittleFSMontaje::leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) {
     const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
                                                         LITTLEFS_ETIQUETA_PARTICION);
@@ -292,6 +298,7 @@ bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint
     politica.intentos = BUFFER_INTENTOS_MONTAJE;
     politica.esperaMs = BUFFER_ESPERA_MONTAJE_MS;
     politica.formatearSiNoMonta = BUFFER_FORMATEAR_SI_NO_MONTA != 0;
+    politica.maxRescate = BUFFER_MAX_RESCATE_CRUDO;
     _informeFS = core::montarSistemaArchivos(fs, evidencia, bootId, politica);
     if (_informeFS.intentosFallidos > 0) {
         LOG_E("Buffer", "LittleFS no monto en %lu intento(s): %s (evidencia en NVS: %s, formateos=%lu).",
@@ -320,6 +327,18 @@ bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint
     if (!LittleFS.exists(DIR_COLA)) LittleFS.mkdir(DIR_COLA);
 
     informe = _cola.montar();
+    // HU-06 esc. 2: lo rescatado en crudo antes de formatear vuelve a la cola.
+    if (formateado) {
+        _rescatadosRepuestos = (uint32_t)core::reponerRescatados(_cola, _informeFS.rescatados);
+        LOG_E("Buffer", "Rescate en crudo antes de formatear: %lu valido(s) repuesto(s) de %lu, %lu con CRC "
+                        "invalido, %lu fuera de tope%s.",
+              (unsigned long)_rescatadosRepuestos, (unsigned long)_informeFS.rescatados.size(),
+              (unsigned long)_informeFS.rescateCorruptos, (unsigned long)_informeFS.rescateFueraDeTope,
+              _informeFS.rescateCompleto ? "" : " (lectura incompleta)");
+        informe.pendientes = _cola.pendientes();
+    }
+    _informeFS.rescatadosHallados = (uint32_t)_informeFS.rescatados.size();
+    std::vector<core::RegistroLectura>().swap(_informeFS.rescatados);  // libera la RAM
     xSemaphoreGiveRecursive(_mutex);
 
     LOG_I("Buffer", "Montado: %lu pendientes en %lu segmentos, %u%% ocupado, %u KB libres.",

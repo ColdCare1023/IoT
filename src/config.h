@@ -176,12 +176,24 @@
 // acotado de los bloques 0 y 1 (superbloque de LittleFS, 512 B leídos con
 // esp_partition_read, que descifra en `produccion`), exportable con el comando
 // `volcado`. Lo que hubiera en la cola se pierde igual: el volcado conserva la
-// evidencia del fallo, no los registros. 0 = no se formatea (el nodo opera sin
-// buffer y cuenta cada lectura como perdida; el volcado también se guarda).
+// evidencia del fallo; los registros válidos se RESCATAN en crudo antes de
+// formatear (ver BUFFER_MAX_RESCATE_CRUDO) y vuelven a la cola. 0 = no se
+// formatea (el nodo opera sin buffer y cuenta cada lectura como perdida; el
+// volcado también se guarda).
 // Los reintentos ayudan ante un fallo transitorio, rara vez ante un
 // superbloque dañado (fallo determinista).
 #ifndef BUFFER_FORMATEAR_SI_NO_MONTA
   #define BUFFER_FORMATEAR_SI_NO_MONTA 1
+#endif
+// HU-06 esc. 2. DECISIÓN PROVISIONAL, pendiente de ratificar con el asesor:
+// antes de formatear se recorre la partición en crudo (esp_partition_read) y
+// se conservan en RAM los N registros válidos más recientes (CRC32 correcto,
+// sin repetir boot_id/seq_no); tras formatear vuelven a la cola en orden FIFO.
+// Solo se descarta lo que falla el CRC (contado en el evento `arranque`). N está
+// acotado por RAM (40 B c/u, al arrancar, antes de WiFi/TLS): 768 ≈ 2 h a 10 s.
+// Lo que no cabe queda contado (`fs_rescate_fuera_de_tope`). 0 = sin rescate.
+#ifndef BUFFER_MAX_RESCATE_CRUDO
+  #define BUFFER_MAX_RESCATE_CRUDO 768
 #endif
 #define DRENAJE_MAX_POR_CICLO         20
 

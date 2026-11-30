@@ -23,8 +23,9 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   sin montar no hay forma de separar archivos corruptos de válidos; el descarte selectivo lo hace
   `ColaLecturas::montar` sobre un volumen que monta. Los reintentos cubren un fallo transitorio;
   ante un superbloque dañado (fallo determinista) rara vez ayudan, y con el valor por defecto se
-  sigue formateando la partición entera: en ese caso el criterio de HU-06 esc. 2 ("descartar
-  únicamente archivos comprobadamente corruptos") **no se cumple** para los registros de la cola.
+  sigue formateando la partición entera. Desde el 30/11/2026 los registros válidos se **rescatan en
+  crudo antes de formatear** (ver abajo); el criterio de HU-06 esc. 2 se cumple hasta el tope de RAM
+  del rescate, no más allá.
   **Volcado previo (30/11/2026).** Antes de formatear (y también con `=0`), el firmware lee en crudo
   los primeros 256 B de los bloques 0 y 1 de la partición (el par de metadatos con el superbloque de
   LittleFS) con `esp_partition_read`, que en `produccion` descifra con la clave del chip, y los guarda
@@ -38,8 +39,27 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   **Decisión provisional, pendiente de ratificar con el asesor:** se mantiene formatear tras los
   reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`: continuidad del monitoreo, con la evidencia y el volcado
   ya en NVS). Con `=0` el nodo opera sin buffer, cuenta cada lectura como perdida y deja la partición
-  intacta para un análisis posterior desde el propio firmware. Falta ENE-02 con 14 cortes en banco,
-  incluidos cortes durante `guardar()` (TP2).
+  intacta para un análisis posterior desde el propio firmware.
+  **Rescate en crudo antes de formatear (30/11/2026). Decisión provisional, pendiente de ratificar con
+  el asesor.** Sin montar no hay archivos, pero cada registro (40 B) lleva su marca `TR`, su versión y
+  su CRC32. Antes de formatear, `core::montarSistemaArchivos` recorre la partición entera en crudo
+  (`esp_partition_read`, bloques de 4 KB con un solape de 39 B para el registro que cruza el borde, y a
+  cualquier desplazamiento porque un archivo pequeño vive suelto dentro de los metadatos), conserva los
+  `BUFFER_MAX_RESCATE_CRUDO` = 768 válidos **más recientes** (≈ 2 h a 10 s; 40 B c/u en RAM al arrancar,
+  antes de WiFi y TLS), sin repetir `boot_id`/`seq_no` (LittleFS deja copias viejas al copiar en
+  escritura) y en orden FIFO. Solo se descarta lo que falla el CRC. Tras formatear, `BufferLittleFS`
+  los vuelve a guardar en la cola (`core::reponerRescatados`) y libera la RAM. El evento `arranque`
+  publica `fs_rescatados`, `fs_rescatados_repuestos`, `fs_rescate_crc_invalido`,
+  `fs_rescate_fuera_de_tope` y `fs_rescate_completo`. Consecuencias aceptadas: (1) el cursor se perdió
+  con el volumen, así que también se reenvían registros que ya tenían acuse; el backend los devuelve
+  como `duplicate` (HU-11) y se liberan; (2) un registro que estaba en cuarentena o retenido puede
+  volver a la FIFO, y el backend lo rechaza otra vez (vuelve a la cuarentena); (3) con más de 768
+  válidos, los más antiguos que no caben se pierden y quedan contados. `-DBUFFER_MAX_RESCATE_CRUDO=0`
+  desactiva el rescate. Pruebas nativas:
+  `test_sin_montaje_rescata_los_registros_validos_antes_de_formatear`,
+  `test_rescate_en_crudo_acotado_conserva_los_mas_recientes`, `test_sin_formateo_no_se_rescata_en_crudo`
+  y `test_rescatados_vuelven_a_la_cola_en_orden`. No probado en hardware: falta ENE-02 con 14 cortes en
+  banco, incluidos cortes durante `guardar()`, y un superbloque dañado a propósito (TP2).
 
 ## ADR-02 · Liberar solo con acuse lógico; cuarentena en vez de borrar
 
