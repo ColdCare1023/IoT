@@ -12,6 +12,7 @@
 
 #include "core/ColaLecturas.h"
 #include "core/LlenadoBanco.h"
+#include "core/Payload.h"
 
 using core::EstadoCabeza;
 using core::ResultadoEnvio;
@@ -617,6 +618,49 @@ void test_descartes_de_cuarentena_sobreviven_al_reinicio(void) {
     TEST_ASSERT_EQUAL_UINT32(2, cola.cuarentenaDesbordada());
     core::EstadoPerdidas e;
     TEST_ASSERT_FALSE(cola.consumirAvisoPerdidas(e));
+}
+
+/// HU-07 esc. 3: lecturas de un arranque que nunca tuvo SNTP, drenadas en un
+/// arranque posterior ya sincronizado. Salen en el orden de captura y SIN hora
+/// (no se retrofechan con la base de otro arranque); `uptime_s` y `boot_id`
+/// viajan para que el backend las reancle si ese arranque llega a sincronizar.
+void test_lecturas_sin_hora_de_un_arranque_previo_salen_en_orden_y_sin_hora(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ColaLecturas cola(a, p, config(4, 10));
+    cola.montar();
+    for (uint32_t s = 1; s <= 6; ++s) {  // arranque 7, sin SNTP
+        core::RegistroLectura r = lectura(s, 7);
+        r.poner(core::BANDERA_TIEMPO_SNTP, false);
+        r.capturadoEpoch = 0;
+        TEST_ASSERT_TRUE(cola.guardar(r) == ResultadoGuardado::Guardado);
+    }
+    for (uint32_t s = 1; s <= 2; ++s) {  // arranque 8, con SNTP
+        TEST_ASSERT_TRUE(cola.guardar(lectura(s, 8)) == ResultadoGuardado::Guardado);
+    }
+    core::BaseTiempo base;
+    base.fijar(8, 1790350200u, 100);  // la base vigente es del arranque 8
+
+    std::vector<std::pair<uint32_t, uint32_t>> orden;
+    std::vector<std::string> jsons;
+    for (;;) {
+        core::RegistroLectura r;
+        uint8_t bruto[core::TAM_REGISTRO];
+        if (cola.leerCabeza(r, bruto) != EstadoCabeza::Ok) break;
+        orden.push_back({r.bootId, r.seqNo});
+        jsons.push_back(core::serializarTelemetria(r, "ESP32_FARMACIA_01", base));
+        cola.confirmarCabeza();
+    }
+    TEST_ASSERT_EQUAL_UINT32(8, (uint32_t)orden.size());
+    for (uint32_t i = 0; i < 6; ++i) {
+        TEST_ASSERT_EQUAL_UINT32(7, orden[i].first);
+        TEST_ASSERT_EQUAL_UINT32(i + 1, orden[i].second);
+        TEST_ASSERT_TRUE(jsons[i].find("\"captured_at\":null") != std::string::npos);
+        TEST_ASSERT_TRUE(jsons[i].find("\"time_quality\":\"unsynced\"") != std::string::npos);
+        TEST_ASSERT_TRUE(jsons[i].find("\"uptime_s\":") != std::string::npos);
+    }
+    TEST_ASSERT_EQUAL_UINT32(8, orden[6].first);
+    TEST_ASSERT_TRUE(jsons[6].find("\"time_quality\":\"sntp_synced\"") != std::string::npos);
 }
 
 // ── HU-07 esc. 1 / ADR-02: sin espacio, la cabeza se RETIENE, no se descarta ──
@@ -1413,6 +1457,7 @@ void run_tests_cola(void) {
     RUN_TEST(test_llenado_banco_no_cuenta_sinteticos_y_cada_perdida_real_una_vez);
     RUN_TEST(test_llenado_banco_saturado_por_bytes_no_cuenta_sinteticos);
     RUN_TEST(test_guardar_lote_por_defecto_cuenta_la_perdida);
+    RUN_TEST(test_lecturas_sin_hora_de_un_arranque_previo_salen_en_orden_y_sin_hora);
     RUN_TEST(test_rechazo_sin_espacio_se_retiene_en_su_segmento_y_la_fifo_sigue);
     RUN_TEST(test_retenidos_sobreviven_al_reinicio_y_no_se_reenvian);
     RUN_TEST(test_retenidos_pasan_a_cuarentena_cuando_hay_espacio);

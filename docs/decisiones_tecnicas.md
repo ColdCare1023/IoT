@@ -148,6 +148,34 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
 - **Contexto.** El firmware anterior, sin NTP, usaba la hora de compilación: fechas plausibles pero falsas.
 - **Decisión.** `captured_at = null` + `time_quality = "unsynced"` si no hay SNTP. Si SNTP llega más tarde
   en el mismo arranque, se retrofecha con el uptime monótono (`sntp_backfilled`). `uptime_s` viaja siempre.
+- **Lecturas sin hora entre arranques (HU-07 esc. 3, 30/11/2026).** Qué pasa con las lecturas de un
+  arranque que **nunca** tuvo SNTP (p. ej. el nodo arranca sin Internet, guarda en LittleFS y se reinicia
+  antes de sincronizar):
+  1. **En el nodo.** El registro guarda `boot_id`, `seq_no` y `uptime_s` del arranque en que se capturó,
+     y `captured_at` vacío. La base época↔uptime solo vale para su propio arranque
+     (`core::BaseTiempo::bootId`): una lectura de un arranque anterior no se retrofecha con la hora del
+     arranque actual, porque el uptime se reinició y la fecha sería falsa. Sale `unsynced` con
+     `captured_at = null`. Por HU-11 esc. 2, la hora se sella en el primer envío (`/tt/sello.bin`): una
+     lectura que salió `unsynced` no cambia de hora en los reintentos.
+  2. **Orden.** El drenaje es FIFO estricto en el orden de captura (segmentos por id, registros por
+     posición), así que la cola conserva el orden entre arranques aunque no haya hora. Dentro de un
+     arranque, `uptime_s` da la separación relativa entre lecturas. Entre arranques sin hora solo se
+     sabe el orden (`boot_id` creciente y FIFO), no el tiempo transcurrido.
+  3. **En el backend.** `received_at` es la hora de llegada, nunca la de captura. Si el mismo arranque
+     llega a tener una lectura sincronizada, `reanclar_no_sincronizadas` reconstruye
+     `timestamp_estimado = (timestamp − uptime_ms) del ancla + uptime_ms` de cada `unsynced` del arranque.
+     `timestamp` no se toca y el resultado se marca como `origen_hora = "reconstruida"`. Si el arranque
+     nunca sincronizó, no hay ancla: la lectura se conserva con `sin_hora = true` y
+     `origen_hora = "recepcion"`, para que la interfaz la rotule «sin hora» y no la ubique en la curva. No se
+     inventa una hora.
+  4. **Consecuencia para el reporte.** Esas lecturas cuentan para la integridad (no hay hueco de
+     `seq_no`) y su valor se conserva, pero no pueden situarse en el tiempo ni evaluarse contra una
+     ventana horaria. Un reporte debe presentarlas aparte, como «lecturas sin hora» con su `boot_id` y
+     su rango de `seq_no`, y no interpolarlas.
+  Cubierto por pruebas: `test_sin_sntp_captured_at_es_null` y `test_retrofechado_en_el_mismo_arranque`
+  (firmware), y las del backend citadas en la matriz (reanclaje y «sin NTP»). En este repositorio no
+  hay una medición de campo de cuántas lecturas quedan sin hora; el vaciado de varios días con el
+  firmware corregido queda pendiente (TP2).
 
 ## ADR-05 · Drivers propios para DS18B20 y SHT31
 
