@@ -195,7 +195,7 @@ void MQTTManager::actualizarToken(const String& token) {
 }
 
 MQTTManager::Publicacion MQTTManager::publicar(const String& topico, const std::string& payload) {
-    if (!_mqtt.connected()) return Publicacion::SinConexion;
+    if (!_mqtt.connected()) return Publicacion::NoEnviada;
     // QoS 1: true SOLO con el PUBACK del broker. El PUBACK NO autoriza a
     // borrar nada del buffer; eso lo decide el acuse lógico (ver Ack.h).
     const bool ok = _mqtt.publish(topico.c_str(), payload.c_str(), (int)payload.size(),

@@ -57,6 +57,11 @@ core::ResultadoEnvio TransmisorMQTT::enviar(const core::RegistroLectura& r) {
     _envios.anotar(r.bootId, r.seqNo, core::sha256Hex(json));
     alimentarWatchdog();
     switch (_mqtt.publicar(_mqtt.topicoLecturas(), json)) {
+        case MQTTManager::Publicacion::NoEnviada:
+            // HU-11 esc. 2: no salió nada del nodo; un sello recién creado no
+            // fija la hora (el siguiente intento puede ya retrofecharla).
+            _sello.anularSiNoSalio(r);
+            return core::ResultadoEnvio::SinConexion;
         case MQTTManager::Publicacion::SinConexion: return core::ResultadoEnvio::SinConexion;
         case MQTTManager::Publicacion::SinPuback:   return core::ResultadoEnvio::Fallo;
         case MQTTManager::Publicacion::Confirmada:  break;

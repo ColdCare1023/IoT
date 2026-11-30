@@ -166,6 +166,51 @@ void test_fallo_al_guardar_el_sello_se_cuenta(void) {
     TEST_ASSERT_EQUAL_STRING(primero.c_str(), publicar(sello, r, conHora).c_str());
 }
 
+/// Si la publicación ni siquiera se intentó (sin sesión MQTT al publicar), el
+/// mensaje no salió del nodo y no hay "primer envío" que respetar: el sello
+/// recién creado se anula, también en flash, y la lectura conserva su
+/// retrofechado SNTP en el siguiente intento, aunque el nodo reinicie.
+void test_sello_se_anula_si_no_se_llego_a_publicar(void) {
+    const core::RegistroLectura r = registroSinHora();
+    core::BaseTiempo sinHora;
+    core::BaseTiempo conHora;
+    conHora.fijar(42, EPOCH_EJEMPLO, 400);
+    SelloMemoria p;
+    {
+        core::SelloEnvio sello(p);
+        const std::string noSalio = publicar(sello, r, sinHora);
+        TEST_ASSERT_TRUE(noSalio.find("\"time_quality\":\"unsynced\"") != std::string::npos);
+        sello.anularSiNoSalio(r);
+        const std::string primero = publicar(sello, r, conHora);
+        TEST_ASSERT_TRUE(primero.find("\"time_quality\":\"sntp_backfilled\"") != std::string::npos);
+        sello.anularSiNoSalio(r);  // tampoco salió
+    }
+    core::SelloEnvio trasReinicio(p);
+    const std::string tras = publicar(trasReinicio, r, conHora);
+    TEST_ASSERT_TRUE(tras.find("\"time_quality\":\"sntp_backfilled\"") != std::string::npos);
+}
+
+/// Un sello que ya salió en un intento anterior NO se anula aunque un
+/// reintento posterior no llegue a publicarse: el backend pudo recibirlo.
+void test_sello_ya_publicado_no_se_anula(void) {
+    const core::RegistroLectura r = registroSinHora();
+    core::BaseTiempo sinHora;
+    core::BaseTiempo conHora;
+    conHora.fijar(42, EPOCH_EJEMPLO, 400);
+    SelloMemoria p;
+    std::string primero;
+    {
+        core::SelloEnvio sello(p);
+        primero = publicar(sello, r, sinHora);  // salió (p. ej. sin PUBACK)
+        TEST_ASSERT_EQUAL_STRING(primero.c_str(), publicar(sello, r, conHora).c_str());
+        sello.anularSiNoSalio(r);  // este reintento no salió
+        TEST_ASSERT_EQUAL_STRING(primero.c_str(), publicar(sello, r, conHora).c_str());
+    }
+    core::SelloEnvio trasReinicio(p);
+    trasReinicio.anularSiNoSalio(r);  // sin obtener en este arranque: nada que anular
+    TEST_ASSERT_EQUAL_STRING(primero.c_str(), publicar(trasReinicio, r, conHora).c_str());
+}
+
 /// Serializar con el sello equivale a serializar con la base que lo produjo.
 void test_serializar_con_sello_equivale_a_con_base(void) {
     core::RegistroLectura r = registroSinHora();
@@ -189,4 +234,6 @@ void run_tests_sello_envio(void) {
     RUN_TEST(test_sello_ajeno_o_danado_no_se_reutiliza);
     RUN_TEST(test_fallo_al_guardar_el_sello_se_cuenta);
     RUN_TEST(test_serializar_con_sello_equivale_a_con_base);
+    RUN_TEST(test_sello_se_anula_si_no_se_llego_a_publicar);
+    RUN_TEST(test_sello_ya_publicado_no_se_anula);
 }

@@ -28,7 +28,10 @@ void SelloEnvio::_cargar() {
 
 SelloTiempo SelloEnvio::obtener(const RegistroLectura& r, const BaseTiempo& base) {
     if (!_cargado) _cargar();
-    if (_hay && _bootId == r.bootId && _seqNo == r.seqNo) return _sello;
+    if (_hay && _bootId == r.bootId && _seqNo == r.seqNo) {
+        _nuevo = false;  // ya salió en un intento anterior: queda fijo
+        return _sello;
+    }
 
     const SelloTiempo nuevo = sellarTiempo(r, base);
     // Con hora SNTP en la captura el resultado ya es fijo: no se escribe flash.
@@ -44,13 +47,27 @@ SelloTiempo SelloEnvio::obtener(const RegistroLectura& r, const BaseTiempo& base
     ponerU32(&b[12], nuevo.epoch);
     b[16] = (uint8_t)nuevo.calidad;
     ponerU32(&b[20], crc32(b, 20));
-    if (!_persistencia.guardar(b)) _errores++;
+    _persistido = _persistencia.guardar(b);
+    if (!_persistido) _errores++;
 
     _hay = true;
+    _nuevo = true;
     _bootId = r.bootId;
     _seqNo = r.seqNo;
     _sello = nuevo;
     return nuevo;
+}
+
+void SelloEnvio::anularSiNoSalio(const RegistroLectura& r) {
+    if (!_hay || !_nuevo || _bootId != r.bootId || _seqNo != r.seqNo) return;
+    _hay = false;
+    _nuevo = false;
+    if (!_persistido) return;
+    // Un blob sin la firma 'SEL1' se ignora al cargar: tras un reinicio el
+    // registro también se resuelve de nuevo.
+    const uint8_t vacio[TAM_SELLO_ENVIO] = {0};
+    if (!_persistencia.guardar(vacio)) _errores++;
+    _persistido = false;
 }
 
 }  // namespace core

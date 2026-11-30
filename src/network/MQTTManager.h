@@ -38,7 +38,9 @@
  */
 class MQTTManager {
 public:
-    enum class Publicacion { Confirmada, SinPuback, SinConexion };
+    /// `NoEnviada`: sin sesión al llamar, no se escribió nada en el socket.
+    /// `SinConexion`: la sesión cayó durante el envío (pudo llegar al broker).
+    enum class Publicacion { Confirmada, SinPuback, SinConexion, NoEnviada };
 
     explicit MQTTManager(WiFiClientSecure& tls);
 

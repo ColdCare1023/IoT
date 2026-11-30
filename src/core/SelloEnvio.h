@@ -28,6 +28,11 @@ namespace core {
  * Consecuencia buscada: el retrofechado se hace antes del primer envío o no
  * se hace; una lectura que salió `unsynced` no cambia después (el backend la
  * reancla por boot_id/uptime_s).
+ *   - Excepción: si ese primer intento ni siquiera llegó a publicarse (sin
+ *     sesión MQTT al llamar a publicar), no salió nada del nodo y el sello
+ *     se anula (`anularSiNoSalio`). Una publicación que falló a medias (sin
+ *     PUBACK o la sesión cayó durante el envío) sí cuenta como enviada: el
+ *     broker pudo recibirla.
  *
  * Formato (24 B, little-endian): 'S''E''L''1', boot_id, seq_no, época,
  * calidad (1 B) + 3 B en cero, CRC32 de los bytes 0..19.
@@ -52,6 +57,12 @@ public:
     /// con `base` y (si depende de la base) la guarda antes de devolverla.
     SelloTiempo obtener(const RegistroLectura& r, const BaseTiempo& base);
 
+    /// Llamar si el intento de `r` NO llegó a salir del nodo (no había sesión
+    /// MQTT al publicar): si el sello lo creó ese mismo intento, se descarta
+    /// (en RAM y en flash) y el siguiente intento lo resuelve de nuevo. Un
+    /// sello de un intento que sí salió nunca se anula.
+    void anularSiNoSalio(const RegistroLectura& r);
+
     /// Veces que no se pudo guardar el sello. La copia en RAM mantiene los
     /// bytes dentro del arranque; tras un reinicio ese registro podría salir
     /// con otra hora.
@@ -66,6 +77,8 @@ private:
     uint32_t _bootId = 0;
     uint32_t _seqNo = 0;
     SelloTiempo _sello;
+    bool _nuevo = false;       ///< el sello lo creó el último `obtener` (primer intento)
+    bool _persistido = false;  ///< y quedó escrito en flash
     uint32_t _errores = 0;
 };
 
