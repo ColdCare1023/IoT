@@ -59,11 +59,16 @@ public:
     uint32_t cuarentenaDesbordada();
     uint32_t entradasCuarentena();
     uint32_t cuarentenaEnDesborde();
+    /// ADR-02: registros retenidos en su segmento (sin sitio en la cuarentena).
+    uint32_t retenidosEnCola();
+    /// ADR-02: retenidos descartados (con evidencia en NVS) para dejar sitio a lecturas nuevas.
+    uint32_t retenidosDesalojados();
     /// Entradas de la cuarentena v1 heredada (/tt/cuarentena.bin, solo lectura).
     uint32_t entradasCuarentenaV1();
     /// HU-07 esc. 1 (comando `cuarentena <desde> [n]`): una línea JSON por
     /// entrada, como mucho `n` desde el índice `desde` (primero las v2, detrás
-    /// las v1 heredadas). Devuelve cuántas se exportaron.
+    /// las v1 heredadas y al final los retenidos en su segmento, ADR-02).
+    /// Devuelve cuántas se exportaron.
     uint32_t exportarCuarentena(uint32_t desde, uint32_t n, void (*linea)(const std::string&));
     uint32_t erroresEscritura();
     core::EstadoPerdidas perdidas();

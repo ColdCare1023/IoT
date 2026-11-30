@@ -10,6 +10,14 @@ namespace core {
 static const char* const META_CURSOR = "cursor";
 static const size_t TAM_CURSOR = 20;
 
+// ADR-02: /tt/retenidos.bin, tamaño fijo (reemplazo atómico como el cursor):
+//   'R''T''N''1', n (u32), n × {id u32, mapa 16 B, motivos 32 B}, relleno con
+//   ceros hasta MAX_SEGMENTOS_RETENIDOS entradas, CRC32 de todo lo anterior.
+static const char* const META_RETENIDOS = "retenidos";
+static const size_t TAM_ENTRADA_RETENIDO = 4 + MAX_REGISTROS_SEGMENTO_RETENIDO / 8 + MAX_REGISTROS_SEGMENTO_RETENIDO / 4;
+static const size_t TAM_RETENIDOS = 8 + MAX_SEGMENTOS_RETENIDOS * TAM_ENTRADA_RETENIDO + 4;
+static const char* const DETALLE_RETENIDO = "retenido_en_cola";
+
 static void ponerU32(uint8_t* p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFF);
     p[1] = (uint8_t)((v >> 8) & 0xFF);
@@ -46,6 +54,31 @@ InformeMontaje ColaLecturas::montar() {
     std::vector<uint32_t> ids = _almacen.listarSegmentos();
     std::sort(ids.begin(), ids.end());
 
+    // ── Cursor ───────────────────────────────────────────────────────────
+    uint8_t buf[TAM_CURSOR];
+    bool cursorOk = _almacen.leerMeta(META_CURSOR, buf, TAM_CURSOR) && buf[0] == 'C' &&
+                    buf[1] == 'R' && buf[2] == 'S' && buf[3] == '1' &&
+                    crc32(buf, 16) == leerU32(&buf[16]);
+    uint32_t cursorSeg = 0, cursorIdx = 0, siguienteGuardado = 1;
+    if (cursorOk) {
+        cursorSeg = leerU32(&buf[4]);
+        cursorIdx = leerU32(&buf[8]);
+        siguienteGuardado = leerU32(&buf[12]);
+    }
+
+    // ── Retenidos (ADR-02) ───────────────────────────────────────────────
+    // Un retenido cuyo segmento ya no existe no tiene nada que conservar.
+    _cargarRetenidos();
+    bool retenidosCambiaron = false;
+    for (size_t k = 0; k < _retenidos.size();) {
+        if (!std::binary_search(ids.begin(), ids.end(), _retenidos[k].id)) {
+            _retenidos.erase(_retenidos.begin() + (long)k);
+            retenidosCambiaron = true;
+        } else {
+            ++k;
+        }
+    }
+
     uint32_t mayorId = 0;
     for (uint32_t id : ids) {
         if (id > mayorId) mayorId = id;
@@ -64,8 +97,15 @@ InformeMontaje ColaLecturas::montar() {
             // Sin ningún registro completo: no hay nada recuperable.
             _almacen.borrarSegmento(id);
             informe.segmentosVaciosBorrados++;
+            if (_buscarRetenido(id) >= 0) {
+                _retenidos.erase(_retenidos.begin() + _buscarRetenido(id));
+                retenidosCambiaron = true;
+            }
             continue;
         }
+        // ADR-02: segmento ya consumido que solo sigue en flash por sus
+        // retenidos: fuera de la FIFO (no se reenvía) y nunca se borra aquí.
+        if (cursorOk && id < cursorSeg && _buscarRetenido(id) >= 0) continue;
         Segmento s;
         s.id = id;
         s.registros = registros;
@@ -74,18 +114,8 @@ InformeMontaje ColaLecturas::montar() {
     }
     // Solo el último segmento puede seguir abierto.
     for (size_t i = 0; i + 1 < _segmentos.size(); ++i) _segmentos[i].sellado = true;
+    if (retenidosCambiaron) _persistirRetenidos();
 
-    // ── Cursor ───────────────────────────────────────────────────────────
-    uint8_t buf[TAM_CURSOR];
-    bool cursorOk = _almacen.leerMeta(META_CURSOR, buf, TAM_CURSOR) && buf[0] == 'C' &&
-                    buf[1] == 'R' && buf[2] == 'S' && buf[3] == '1' &&
-                    crc32(buf, 16) == leerU32(&buf[16]);
-    uint32_t cursorSeg = 0, cursorIdx = 0, siguienteGuardado = 1;
-    if (cursorOk) {
-        cursorSeg = leerU32(&buf[4]);
-        cursorIdx = leerU32(&buf[8]);
-        siguienteGuardado = leerU32(&buf[12]);
-    }
     _siguienteId = std::max<uint32_t>(std::max<uint32_t>(siguienteGuardado, mayorId + 1), 1);
 
     if (!_segmentos.empty()) {
@@ -135,12 +165,28 @@ void ColaLecturas::cargarPerdidas() {
 // =========================================================================
 
 bool ColaLecturas::_hayEspacioParaSegmentoNuevo() {
-    return _segmentos.size() < _config.maxSegmentos;
+    // ADR-02: un segmento retenido fuera de la FIFO sigue ocupando su sitio.
+    return _segmentos.size() + _segmentosFueraDeFifo() < _config.maxSegmentos;
 }
 
 ResultadoGuardado ColaLecturas::guardar(const RegistroLectura& registro, ContarPerdidas contar) {
     uint8_t buf[TAM_REGISTRO];
     codificarRegistro(registro, buf);
+
+    // ADR-02: un segmento retenido fuera de la FIFO cede su sitio a la lectura
+    // nueva justo cuando hace falta (sus retenidos se descartan con evidencia).
+    {
+        const bool hayColaAbierta = !_segmentos.empty() && !_segmentos.back().sellado &&
+                                    _segmentos.back().registros < _config.registrosPorSegmento;
+        const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
+        const size_t bloquesSegmento = bloquesPara((size_t)_config.registrosPorSegmento * TAM_REGISTRO, tb);
+        // Un segmento nuevo puede exigir además un par de metadatos de directorio.
+        const size_t necesario = _config.reservaBytesLibres + tb * (hayColaAbierta ? 1 : bloquesSegmento + 2);
+        while (_segmentosFueraDeFifo() > 0 &&
+               (_almacen.bytesLibres() < necesario || (!hayColaAbierta && !_hayEspacioParaSegmentoNuevo()))) {
+            if (!_desalojarRetenido()) break;
+        }
+    }
 
     // Margen del sistema de archivos: sin él LittleFS no puede ni hacer el
     // copy-on-write del último bloque ni actualizar el cursor.
@@ -259,7 +305,8 @@ void ColaLecturas::_normalizarCabeza() {
     while (!_segmentos.empty()) {
         const Segmento& cabeza = _segmentos[0];
         if (!(cabeza.sellado && _cursorIndice >= cabeza.registros)) break;
-        _almacen.borrarSegmento(cabeza.id);
+        // ADR-02: con retenidos sale de la FIFO pero se queda en flash.
+        if (_buscarRetenido(cabeza.id) < 0) _almacen.borrarSegmento(cabeza.id);
         _segmentos.erase(_segmentos.begin());
         _cursorIndice = 0;
     }
@@ -289,6 +336,7 @@ void ColaLecturas::_avanzarCursor() {
 
 bool ColaLecturas::confirmarCabeza() {
     if (_segmentos.empty() || _cursorIndice >= _segmentos[0].registros) return false;
+    _liberarRetenidoCabeza();  // reenviado tras reconstruir el cursor y ahora con acuse
     _avanzarCursor();
     return _persistirCursor();
 }
@@ -315,6 +363,8 @@ size_t ColaLecturas::bytesComprometidosCola() const {
     // que `bytesMinimosParticion`) proporcional a los segmentos que faltan.
     const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
     const size_t bloquesSegmento = bloquesPara((size_t)_config.registrosPorSegmento * TAM_REGISTRO, tb);
+    // Los segmentos retenidos (ADR-02) no cuentan: se desalojan cuando la cola
+    // necesita su sitio (`_desalojarRetenido`).
     const size_t faltan =
         _segmentos.size() < _config.maxSegmentos ? _config.maxSegmentos - _segmentos.size() : 0;
     size_t bloques = faltan * bloquesSegmento;
@@ -368,12 +418,20 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
     if (hayLugar) escritos = _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA);
     if (escritos == TAM_ENTRADA_CUARENTENA) {
         _cuarentenados++;
+        _liberarRetenidoCabeza();
     } else {
         // Escritura parcial: se completa con ceros para que las siguientes no
         // queden desalineadas; esta queda con CRC inválido (se exporta como dañada).
         if (escritos > 0) _alinearCuarentena();
-        // Límite físico: no se bloquea la FIFO; queda evidencia persistente
-        // (fuera de LittleFS) con la identidad leída de los bytes del registro.
+        // ADR-02 (decisión provisional): sin sitio se retiene en su segmento,
+        // anotado ANTES de mover el cursor; ni se borra ni bloquea la FIFO.
+        if (_retenerCabeza(motivo)) {
+            _avanzarCursor();
+            return _persistirCursor();
+        }
+        // Tope de retenidos o `retenerSinEspacio = false`: no se bloquea la
+        // FIFO; queda evidencia persistente (fuera de LittleFS) con la
+        // identidad leída de los bytes del registro.
         _perdidas.cuarentenaDescartados++;
         _perdidas.descarteBoot = leerU32(&bruto[4]);
         _perdidas.descarteSeq = leerU32(&bruto[8]);
@@ -382,6 +440,232 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
     }
     _avanzarCursor();
     return _persistirCursor();
+}
+
+// =========================================================================
+// Retenidos en su segmento (HU-07 esc. 1 / ADR-02)
+// =========================================================================
+
+bool ColaLecturas::SegmentoRetenido::vacio() const {
+    for (uint8_t b : mapa) {
+        if (b != 0) return false;
+    }
+    return true;
+}
+
+void ColaLecturas::SegmentoRetenido::poner(uint32_t i, MotivoCuarentena m) {
+    mapa[i / 8] |= (uint8_t)(1U << (i % 8));
+    const uint32_t desp = 2 * (i % 4);
+    motivos[i / 4] = (uint8_t)((motivos[i / 4] & ~(0x3U << desp)) | (((uint32_t)m & 0x3U) << desp));
+}
+
+int ColaLecturas::_buscarRetenido(uint32_t id) const {
+    for (size_t k = 0; k < _retenidos.size(); ++k) {
+        if (_retenidos[k].id == id) return (int)k;
+    }
+    return -1;
+}
+
+bool ColaLecturas::_estaEnFifo(uint32_t id) const {
+    for (const auto& s : _segmentos) {
+        if (s.id == id) return true;
+    }
+    return false;
+}
+
+uint32_t ColaLecturas::_segmentosFueraDeFifo() const {
+    uint32_t n = 0;
+    for (const auto& r : _retenidos) {
+        if (!_estaEnFifo(r.id)) n++;
+    }
+    return n;
+}
+
+uint32_t ColaLecturas::retenidosEnCola() const {
+    uint32_t n = 0;
+    for (const auto& r : _retenidos) {
+        for (uint8_t b : r.mapa) {
+            for (; b != 0; b &= (uint8_t)(b - 1)) n++;
+        }
+    }
+    return n;
+}
+
+void ColaLecturas::_cargarRetenidos() {
+    _retenidos.clear();
+    std::vector<uint8_t> buf(TAM_RETENIDOS);
+    if (!_almacen.leerMeta(META_RETENIDOS, buf.data(), buf.size())) return;
+    if (buf[0] != 'R' || buf[1] != 'T' || buf[2] != 'N' || buf[3] != '1') return;
+    if (crc32(buf.data(), TAM_RETENIDOS - 4) != leerU32(&buf[TAM_RETENIDOS - 4])) return;
+    const uint32_t n = std::min<uint32_t>(leerU32(&buf[4]), MAX_SEGMENTOS_RETENIDOS);
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint8_t* e = &buf[8 + k * TAM_ENTRADA_RETENIDO];
+        SegmentoRetenido r;
+        r.id = leerU32(e);
+        std::memcpy(r.mapa, e + 4, sizeof(r.mapa));
+        std::memcpy(r.motivos, e + 4 + sizeof(r.mapa), sizeof(r.motivos));
+        if (!r.vacio()) _retenidos.push_back(r);
+    }
+    std::sort(_retenidos.begin(), _retenidos.end(),
+              [](const SegmentoRetenido& a, const SegmentoRetenido& b) { return a.id < b.id; });
+}
+
+bool ColaLecturas::_persistirRetenidos() {
+    std::vector<uint8_t> buf(TAM_RETENIDOS, 0);
+    buf[0] = 'R';
+    buf[1] = 'T';
+    buf[2] = 'N';
+    buf[3] = '1';
+    const uint32_t n = (uint32_t)std::min<size_t>(_retenidos.size(), MAX_SEGMENTOS_RETENIDOS);
+    ponerU32(&buf[4], n);
+    for (uint32_t k = 0; k < n; ++k) {
+        uint8_t* e = &buf[8 + k * TAM_ENTRADA_RETENIDO];
+        ponerU32(e, _retenidos[k].id);
+        std::memcpy(e + 4, _retenidos[k].mapa, sizeof(_retenidos[k].mapa));
+        std::memcpy(e + 4 + sizeof(_retenidos[k].mapa), _retenidos[k].motivos, sizeof(_retenidos[k].motivos));
+    }
+    ponerU32(&buf[TAM_RETENIDOS - 4], crc32(buf.data(), TAM_RETENIDOS - 4));
+    return _almacen.escribirMeta(META_RETENIDOS, buf.data(), buf.size());
+}
+
+bool ColaLecturas::_retenerCabeza(MotivoCuarentena motivo) {
+    if (!_config.retenerSinEspacio || _segmentos.empty()) return false;
+    if (_config.registrosPorSegmento > MAX_REGISTROS_SEGMENTO_RETENIDO) return false;
+    const uint32_t id = _segmentos[0].id;
+    int k = _buscarRetenido(id);
+    const bool nuevo = k < 0;
+    SegmentoRetenido antes;
+    if (nuevo) {
+        const uint32_t tope = std::min<uint32_t>(_config.maxSegmentosRetenidos, MAX_SEGMENTOS_RETENIDOS);
+        if (_retenidos.size() >= tope) return false;
+        SegmentoRetenido r;
+        r.id = id;
+        auto pos = std::lower_bound(_retenidos.begin(), _retenidos.end(), id,
+                                    [](const SegmentoRetenido& a, uint32_t v) { return a.id < v; });
+        k = (int)(pos - _retenidos.begin());
+        _retenidos.insert(pos, r);
+    } else {
+        antes = _retenidos[(size_t)k];
+    }
+    _retenidos[(size_t)k].poner(_cursorIndice, motivo);
+    // Sin la anotación persistida, avanzar el cursor podría borrar el segmento
+    // en el próximo arranque: se deshace y se cae al descarte con evidencia.
+    if (!_persistirRetenidos()) {
+        if (nuevo) _retenidos.erase(_retenidos.begin() + k);
+        else       _retenidos[(size_t)k] = antes;
+        return false;
+    }
+    _retenidosHistorico++;
+    return true;
+}
+
+void ColaLecturas::_liberarRetenidoCabeza() {
+    if (_segmentos.empty()) return;
+    const int k = _buscarRetenido(_segmentos[0].id);
+    if (k < 0 || !_retenidos[(size_t)k].tiene(_cursorIndice)) return;
+    _retenidos[(size_t)k].quitar(_cursorIndice);
+    if (_retenidos[(size_t)k].vacio()) _retenidos.erase(_retenidos.begin() + k);
+    _persistirRetenidos();
+}
+
+bool ColaLecturas::_desalojarRetenido() {
+    // El más antiguo de los que ya están fuera de la FIFO.
+    for (size_t k = 0; k < _retenidos.size(); ++k) {
+        const SegmentoRetenido r = _retenidos[k];
+        if (_estaEnFifo(r.id)) continue;
+        uint32_t n = 0;
+        uint32_t ultimo = 0;
+        for (uint32_t pos = 0; pos < MAX_REGISTROS_SEGMENTO_RETENIDO; ++pos) {
+            if (!r.tiene(pos)) continue;
+            n++;
+            ultimo = pos;
+        }
+        // Evidencia persistente ANTES de borrar: total e identidad del último.
+        uint8_t bruto[TAM_REGISTRO] = {0};
+        _almacen.leer(r.id, (size_t)ultimo * TAM_REGISTRO, bruto, TAM_REGISTRO);
+        _perdidas.cuarentenaDescartados += n;
+        _perdidas.descarteBoot = leerU32(&bruto[4]);
+        _perdidas.descarteSeq = leerU32(&bruto[8]);
+        _perdidas.descarteMotivo = (uint8_t)r.motivo(ultimo);
+        _persistencia.guardar(_perdidas);
+        _retenidos.erase(_retenidos.begin() + (long)k);
+        _persistirRetenidos();
+        _almacen.borrarSegmento(r.id);
+        _retenidosDesalojados += n;
+        return true;
+    }
+    return false;
+}
+
+void ColaLecturas::_olvidarRetenidos(uint32_t id) {
+    const int k = _buscarRetenido(id);
+    if (k < 0) return;
+    _retenidos.erase(_retenidos.begin() + k);
+    _persistirRetenidos();
+}
+
+bool ColaLecturas::leerRetenido(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]) {
+    uint32_t i = 0;
+    for (const auto& r : _retenidos) {
+        for (uint32_t pos = 0; pos < MAX_REGISTROS_SEGMENTO_RETENIDO; ++pos) {
+            if (!r.tiene(pos)) continue;
+            if (i++ != indice) continue;
+            uint8_t bruto[TAM_REGISTRO];
+            if (!_almacen.leer(r.id, (size_t)pos * TAM_REGISTRO, bruto, TAM_REGISTRO)) {
+                std::memset(bruto, 0, TAM_REGISTRO);
+            }
+            codificarEntradaCuarentena(r.motivo(pos), bruto, DETALLE_RETENIDO, entrada);
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t ColaLecturas::migrarRetenidos(uint32_t max) {
+    uint32_t migrados = 0;
+    bool cambio = false;
+    bool sinSitio = false;
+    for (size_t k = 0; k < _retenidos.size() && migrados < max && !sinSitio;) {
+        SegmentoRetenido& r = _retenidos[k];
+        for (uint32_t pos = 0; pos < MAX_REGISTROS_SEGMENTO_RETENIDO && migrados < max; ++pos) {
+            if (!r.tiene(pos)) continue;
+            if (!_alinearCuarentena() ||
+                !(entradasCuarentena() < _config.maxRegistrosCuarentena || _hayEspacioParaDesborde())) {
+                sinSitio = true;
+                break;
+            }
+            uint8_t bruto[TAM_REGISTRO];
+            if (!_almacen.leer(r.id, (size_t)pos * TAM_REGISTRO, bruto, TAM_REGISTRO)) {
+                std::memset(bruto, 0, TAM_REGISTRO);
+            }
+            uint8_t entrada[TAM_ENTRADA_CUARENTENA];
+            codificarEntradaCuarentena(r.motivo(pos), bruto, DETALLE_RETENIDO, entrada);
+            const size_t escritos = _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA);
+            if (escritos != TAM_ENTRADA_CUARENTENA) {
+                if (escritos > 0) _alinearCuarentena();
+                sinSitio = true;
+                break;
+            }
+            // Primero la copia en cuarentena, luego se quita la marca: un corte
+            // entre medias deja un duplicado, nunca una pérdida.
+            _cuarentenados++;
+            r.quitar(pos);
+            cambio = true;
+            migrados++;
+        }
+        if (r.vacio()) {
+            const uint32_t id = r.id;
+            _retenidos.erase(_retenidos.begin() + (long)k);
+            _persistirRetenidos();  // antes de borrar el archivo
+            cambio = false;
+            if (!_estaEnFifo(id)) _almacen.borrarSegmento(id);
+            continue;
+        }
+        ++k;
+    }
+    if (cambio) _persistirRetenidos();
+    if (migrados > 0) _evaluarUmbral();
+    return migrados;
 }
 
 uint32_t ColaLecturas::prepararDescarte() {
@@ -396,6 +680,7 @@ uint32_t ColaLecturas::descartarTanda(uint32_t ultimoId, uint32_t maxSegmentos, 
         if (_segmentos.empty() || _segmentos[0].id > ultimoId) break;
         const Segmento& cabeza = _segmentos[0];
         if (cabeza.registros > _cursorIndice) descartados += cabeza.registros - _cursorIndice;
+        _olvidarRetenidos(cabeza.id);
         _almacen.borrarSegmento(cabeza.id);
         _segmentos.erase(_segmentos.begin());
         _cursorIndice = 0;
@@ -538,6 +823,11 @@ private:
 ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCiclo,
                       Cerrojo* cerrojo) {
     ResumenDrenaje r;
+    {
+        // ADR-02: si volvió a haber sitio, los retenidos pasan a la cuarentena.
+        Seccion s(cerrojo);
+        if (cola.segmentosRetenidos() > 0) r.retenidosMigrados = (int)cola.migrarRetenidos(10);
+    }
     for (int operaciones = 0; operaciones < maxPorCiclo; ++operaciones) {
         RegistroLectura registro;
         uint8_t bruto[TAM_REGISTRO];
@@ -547,8 +837,10 @@ ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCicl
                                const SelloTiempo* sello = nullptr) {
             if (cola.cuarentenaLlena()) r.cuarentenaLlena = true;
             const uint32_t antes = cola.cuarentenaDesbordada();
+            const uint32_t antesRetenidos = cola.retenidosHistorico();
             cola.cuarentenarCabeza(motivo, bruto, detalle, sello);
             r.descartadosSinEspacio += (int)(cola.cuarentenaDesbordada() - antes);
+            r.retenidosSinEspacio += (int)(cola.retenidosHistorico() - antesRetenidos);
         };
         {
             Seccion s(cerrojo);

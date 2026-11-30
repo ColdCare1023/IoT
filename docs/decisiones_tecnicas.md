@@ -77,10 +77,37 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   `lectura_invalida`; o un equipo no registrado, `dispositivo_no_autorizado`) con 30 000 lecturas
   conserva del orden de 1 000–2 500 en cuarentena y descarta el resto con evidencia contable: no caben
   físicamente sin quitarle capacidad al buffer de lecturas nuevas.
-  **Pendiente de decisión del equipo:** si en ese caso se prefiere conservar los rechazados a costa de
-  la capacidad para lecturas nuevas (p. ej. dejarlos en su segmento sin liberarlo, 40 B cada uno), o
-  distinguir un rechazo sistemático (equipo dado de baja con `rejected` en vez de `revoked`) para
-  retener el backlog sin enviarlo. El firmware hoy prioriza las lecturas nuevas de la cadena de frío.
+  **Decisión provisional, pendiente de ratificar con el asesor (30/11/2026): retener en su segmento.**
+  Sin sitio en la cuarentena ni en su desborde, el registro ya no se descarta: se **retiene en su propio
+  segmento** (40 B, sin copiarlo). `/tt/retenidos.bin` (tamaño fijo, CRC32) anota segmento, posición y
+  motivo (`crc_invalido`, `payload_invalido`, `rechazado_backend`) **antes** de mover el cursor, así un
+  corte no puede borrar el segmento al arrancar. El cursor avanza (la FIFO no se detiene), el registro no
+  se reenvía y el segmento consumido sale de la FIFO, pero no se borra. El criterio de HU-07 esc. 1 («sin
+  bloquear la FIFO y sin borrarlo») se cumple mientras haya segmentos retenidos disponibles. Reglas:
+  - **La cadena de frío sigue teniendo prioridad.** Un segmento retenido no le quita capacidad a la cola:
+    si una lectura nueva necesita su sitio (posición de segmento o bloques libres), se borra el retenido
+    más antiguo y sus registros se cuentan como descartados en NVS (`cuar_desc`, con la identidad del
+    último), igual que antes. La prueba con un almacén por bloques de 4 KB lo confirma: tras rechazar
+    30 000 lecturas, la cola vuelve a guardar 30 000 sin pérdidas.
+  - **Vuelta a la cuarentena.** En cada ciclo de drenaje, si vuelve a haber sitio, los retenidos pasan a
+    la cuarentena (detalle `retenido_en_cola`) y el segmento se libera (`ColaLecturas::migrarRetenidos`).
+  - **Tope.** Como mucho `BUFFER_MAX_SEGMENTOS_RETENIDOS` = 30 segmentos (3 000 lecturas). Pasado el tope,
+    vuelve el descarte con evidencia.
+  - **Exportación y eventos.** `cuarentena <desde> [n]` exporta los retenidos al final del índice, como
+    entradas v2 con `detalle = retenido_en_cola`. El evento `registros_en_cuarentena` añade
+    `retenidos_sin_espacio`, `retenidos_en_cola`, `retenidos_migrados` y `retenidos_desalojados`.
+  - **Reversible.** Con `-DBUFFER_RETENER_SIN_ESPACIO=0` (`ConfigCola::retenerSinEspacio = false`) vuelve la
+    política previa: descartar con evidencia. Las pruebas de esa alternativa siguen en la suite.
+  - **Pruebas nativas.** `test_rechazo_sin_espacio_se_retiene_en_su_segmento_y_la_fifo_sigue`,
+    `test_retenidos_sobreviven_al_reinicio_y_no_se_reenvian`,
+    `test_retenidos_pasan_a_cuarentena_cuando_hay_espacio`,
+    `test_segmento_retenido_cede_su_sitio_solo_cuando_hace_falta`,
+    `test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia` y
+    `test_desborde_no_se_come_los_metadatos_que_la_cola_necesita`.
+  - **Falta en hardware:** BUF-08/INT-09 contra EMQX Cloud y FastAPI (rechazo forzado, cuarentena, FIFO que
+    continúa y `LECTURA_RECHAZADA_*` en `audit_logs`).
+  Sigue abierta la otra mitad de la decisión: distinguir un rechazo sistemático (equipo dado de baja con
+  `rejected` en vez de `revoked`) para retener el backlog sin enviarlo.
   Desde la revisión adversarial del 29/11/2026 un `rejected` solo manda a cuarentena si trae la huella
   de lo que el nodo publicó (IOT-008, `core::resultadoDeAck`); uno ajeno o falsificado se reintenta y
   no puede vaciar la FIFO hacia el descarte. Un rechazo legítimo y sistemático del backend sí puede.

@@ -23,6 +23,8 @@ static core::ConfigCola configCola() {
     c.umbralRearmePct = BUFFER_UMBRAL_REARME_PCT;
     c.maxRegistrosCuarentena = BUFFER_MAX_CUARENTENA;
     c.reservaBytesLibres = BUFFER_RESERVA_BYTES;
+    c.retenerSinEspacio = BUFFER_RETENER_SIN_ESPACIO != 0;
+    c.maxSegmentosRetenidos = BUFFER_MAX_SEGMENTOS_RETENIDOS;
     return c;
 }
 
@@ -343,14 +345,23 @@ uint32_t BufferLittleFS::entradasCuarentenaV1() {
 }
 
 uint32_t BufferLittleFS::exportarCuarentena(uint32_t desde, uint32_t n, void (*linea)(const std::string&)) {
-    // Índice único: primero las v2 y detrás las v1 heredadas. El mutex se
-    // toma por entrada: exportar no puede frenar la captura.
+    // Índice único: primero las v2, detrás las v1 heredadas y al final los
+    // retenidos en su segmento (ADR-02, detalle `retenido_en_cola`). El mutex
+    // se toma por entrada: exportar no puede frenar la captura.
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
     const uint32_t v2 = _cola.entradasCuarentena();
     xSemaphoreGiveRecursive(_mutex);
+    const uint32_t v1 = entradasCuarentenaV1();
     uint32_t exportadas = 0;
     for (uint32_t i = desde; exportadas < n; ++i) {
-        if (i < v2) {
+        if (i >= v2 + v1) {
+            uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+            xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+            const bool ok = _cola.leerRetenido(i - v2 - v1, entrada);
+            xSemaphoreGiveRecursive(_mutex);
+            if (!ok) break;
+            linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        } else if (i < v2) {
             uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
             xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
             const bool ok = _cola.leerEntradaCuarentena(i, entrada);
@@ -416,6 +427,8 @@ uint32_t BufferLittleFS::cuarentenados() { CON_MUTEX(_cola.cuarentenados()); }
 uint32_t BufferLittleFS::cuarentenaDesbordada() { CON_MUTEX(_cola.cuarentenaDesbordada()); }
 uint32_t BufferLittleFS::entradasCuarentena() { CON_MUTEX(_cola.entradasCuarentena()); }
 uint32_t BufferLittleFS::cuarentenaEnDesborde() { CON_MUTEX(_cola.cuarentenaEnDesborde()); }
+uint32_t BufferLittleFS::retenidosEnCola() { CON_MUTEX(_cola.retenidosEnCola()); }
+uint32_t BufferLittleFS::retenidosDesalojados() { CON_MUTEX(_cola.retenidosDesalojados()); }
 uint32_t BufferLittleFS::erroresEscritura() { CON_MUTEX(_cola.erroresEscritura()); }
 core::EstadoPerdidas BufferLittleFS::perdidas() { CON_MUTEX(_cola.perdidas()); }
 size_t BufferLittleFS::bytesLibres() { CON_MUTEX(_almacen.bytesLibres()); }

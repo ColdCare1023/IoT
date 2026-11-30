@@ -600,9 +600,12 @@ static void atenderConsola() {
                 continue;
             }
             const uint32_t v2 = buffer.entradasCuarentena();
-            const uint32_t total = v2 + buffer.entradasCuarentenaV1();
-            Serial.printf("[CUARENTENA] entradas=%lu (v2=%lu v1=%lu) en_desborde=%lu descartadas_sin_espacio=%lu\n",
-                          (unsigned long)total, (unsigned long)v2, (unsigned long)(total - v2),
+            const uint32_t v1 = buffer.entradasCuarentenaV1();
+            const uint32_t retenidos = buffer.retenidosEnCola();  // ADR-02: van al final
+            const uint32_t total = v2 + v1 + retenidos;
+            Serial.printf("[CUARENTENA] entradas=%lu (v2=%lu v1=%lu retenidos_en_cola=%lu) en_desborde=%lu "
+                          "descartadas_sin_espacio=%lu\n",
+                          (unsigned long)total, (unsigned long)v2, (unsigned long)v1, (unsigned long)retenidos,
                           (unsigned long)buffer.cuarentenaEnDesborde(), (unsigned long)buffer.cuarentenaDesbordada());
             if (pagina.resumen) {
                 Serial.printf("[CUARENTENA] exportar: 'cuarentena <desde> [n]' (consola desbloqueada, n <= %lu).\n",
@@ -1208,7 +1211,7 @@ static void taskRed(void*) {
                 backoffDrenaje.registrarExito();
                 drenajeEnEspera = false;
             }
-            if (r.corruptos + r.rechazados + r.invalidos > 0) {
+            if (r.corruptos + r.rechazados + r.invalidos + r.retenidosMigrados > 0) {
                 core::ObjetoJSON d;
                 d.sinSigno("corruptos", (uint32_t)r.corruptos);
                 d.sinSigno("rechazados_backend", (uint32_t)r.rechazados);
@@ -1220,6 +1223,16 @@ static void taskRed(void*) {
                 // HU-07 esc. 1: límite físico alcanzado; la evidencia persistente
                 // (total e identidad del último) va también en estado_nodo.
                 d.sinSigno("descartados_sin_espacio", (uint32_t)r.descartadosSinEspacio);
+                // ADR-02: sin sitio se retienen en su segmento (no se borran).
+                d.sinSigno("retenidos_sin_espacio", (uint32_t)r.retenidosSinEspacio);
+                d.sinSigno("retenidos_en_cola", buffer.retenidosEnCola());
+                d.sinSigno("retenidos_migrados", (uint32_t)r.retenidosMigrados);
+                d.sinSigno("retenidos_desalojados", buffer.retenidosDesalojados());
+                if (r.retenidosSinEspacio > 0) {
+                    LOG_E("Red", "%d registro(s) sin espacio en cuarentena: retenidos en su segmento "
+                                 "(%lu en total); la FIFO sigue.", r.retenidosSinEspacio,
+                          (unsigned long)buffer.retenidosEnCola());
+                }
                 if (r.descartadosSinEspacio > 0) {
                     const core::EstadoPerdidas p = buffer.perdidas();
                     d.sinSigno("ultimo_descartado_boot_id", p.descarteBoot);

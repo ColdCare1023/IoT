@@ -156,6 +156,16 @@
 // reserva y los bloques que la cola necesita para su capacidad nominal (ver
 // core::ColaLecturas::cuarentenarCabeza y partitions.csv).
 #define BUFFER_RESERVA_BYTES          (16 * 1024)
+// HU-07 esc. 1 / ADR-02. DECISIÓN PROVISIONAL, pendiente de ratificar con el
+// asesor: 1 = sin sitio en la cuarentena ni en su desborde, el registro se
+// RETIENE en su segmento (/tt/retenidos.bin) en vez de borrarse; la FIFO sigue
+// y el segmento cede su sitio solo si una lectura nueva lo necesita (entonces
+// se cuenta como descartado en NVS). 0 = política previa: descartar con
+// evidencia en NVS.
+#ifndef BUFFER_RETENER_SIN_ESPACIO
+  #define BUFFER_RETENER_SIN_ESPACIO 1
+#endif
+#define BUFFER_MAX_SEGMENTOS_RETENIDOS 30   // <= core::MAX_SEGMENTOS_RETENIDOS (32)
 // HU-06 esc. 2: reintentos del montaje de LittleFS antes de considerarlo
 // fallido; la evidencia va a NVS antes de formatear.
 #define BUFFER_INTENTOS_MONTAJE       3

@@ -431,6 +431,7 @@ void test_rechazo_con_cuarentena_llena_va_al_desborde_sin_bloquear(void) {
     PerdidasMemoria p;
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 2;
+    c.retenerSinEspacio = false;  // alternativa previa: descartar con evidencia
     c.tamBloqueFs = 1;  // volumen simulado con resolución de byte
     // Volumen = cola nominal (10 × 10 × 40 B, con sus metadatos: a resolución
     // de byte, BLOQUES_METADATOS_LITTLEFS bytes) + sitio para 4 entradas.
@@ -479,6 +480,7 @@ void test_desborde_de_cuarentena_respeta_la_reserva_libre(void) {
     cola.montar();
     guardarN(cola, 1, 3);
     c.reservaBytesLibres = 16 * 1024;
+    c.retenerSinEspacio = false;  // alternativa previa: descartar con evidencia
     core::ColaLecturas conReserva(a, p, c);
     conReserva.montar();
     a.libres = 1000;
@@ -555,9 +557,9 @@ void test_cuarentena_guarda_el_motivo_del_backend(void) {
 
 /// HU-07 esc. 1: una escritura parcial en la cuarentena (volumen lleno o
 /// error de escritura) no desalinea las entradas siguientes: la parcial se
-/// rellena hasta 96 B y queda marcada como no íntegra (y contada como
-/// descartada, con su identidad en NVS); las de detrás se leen con su
-/// identidad y su motivo.
+/// rellena hasta 96 B y queda marcada como no íntegra; el registro no se
+/// pierde: queda retenido en su segmento (ADR-02). Las de detrás se leen con
+/// su identidad y su motivo.
 void test_escritura_parcial_en_cuarentena_no_desalinea_las_siguientes(void) {
     AlmacenMemoria a;
     PerdidasMemoria p;
@@ -571,8 +573,9 @@ void test_escritura_parcial_en_cuarentena_no_desalinea_las_siguientes(void) {
     tx.motivo = "payload_rechazado";
     const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
     TEST_ASSERT_FALSE(r.detenido);
-    TEST_ASSERT_EQUAL_INT(1, r.descartadosSinEspacio);
-    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.descarteSeq);
+    TEST_ASSERT_EQUAL_INT(0, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_INT(1, r.retenidosSinEspacio);
+    TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosEnCola());
     TEST_ASSERT_EQUAL_UINT32(0u, (uint32_t)(a.cuarentena.size() % core::TAM_ENTRADA_CUARENTENA));
     TEST_ASSERT_EQUAL_UINT32(3, cola.entradasCuarentena());
 
@@ -598,6 +601,7 @@ void test_descartes_de_cuarentena_sobreviven_al_reinicio(void) {
     PerdidasMemoria p;
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 0;
+    c.retenerSinEspacio = false;  // alternativa previa: descartar con evidencia
     a.libres = 0;  // sin ningún espacio: ni nominal ni desborde
     {
         core::ColaLecturas cola(a, p, c);
@@ -613,6 +617,178 @@ void test_descartes_de_cuarentena_sobreviven_al_reinicio(void) {
     TEST_ASSERT_EQUAL_UINT32(2, cola.cuarentenaDesbordada());
     core::EstadoPerdidas e;
     TEST_ASSERT_FALSE(cola.consumirAvisoPerdidas(e));
+}
+
+// ── HU-07 esc. 1 / ADR-02: sin espacio, la cabeza se RETIENE, no se descarta ──
+
+/// Config sin ningún espacio para la cuarentena (ni nominal ni desborde).
+static core::ConfigCola configSinEspacio(uint32_t porSegmento, uint32_t maxSegmentos) {
+    core::ConfigCola c = config(porSegmento, maxSegmentos);
+    c.maxRegistrosCuarentena = 0;
+    return c;
+}
+
+/// Un `rejected` (o un corrupto) sin sitio en la cuarentena ni en su desborde
+/// se queda en su segmento: la FIFO sigue (el cursor avanza) y el registro no
+/// se borra. El segmento consumido no se libera mientras lo retenga.
+void test_rechazo_sin_espacio_se_retiene_en_su_segmento_y_la_fifo_sigue(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+    cola.montar();
+    guardarN(cola, 1, 15);  // segmento 1 lleno (1-10) y segmento 2 abierto (11-15)
+    a.segmentos[1][2 * core::TAM_REGISTRO + 10] ^= 0xFF;  // daña el seq 3
+
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Rechazado, ResultadoEnvio::Rechazado};  // seq 1 y 2
+    tx.motivo = "lectura_invalida";
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_FALSE(r.detenido);
+    TEST_ASSERT_EQUAL_INT(2, r.rechazados);
+    TEST_ASSERT_EQUAL_INT(1, r.corruptos);
+    TEST_ASSERT_EQUAL_INT(3, r.retenidosSinEspacio);
+    TEST_ASSERT_EQUAL_INT(0, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_INT(12, r.confirmados);  // los válidos de detrás llegaron
+    TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
+
+    TEST_ASSERT_EQUAL_UINT32(3, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(1, cola.segmentosRetenidos());
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)a.segmentos.count(1));  // no se borró
+    TEST_ASSERT_EQUAL_UINT32(0, cola.cuarentenaDesbordada());
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.cuarentenaDescartados);
+
+    // Se exporta como una entrada de cuarentena: registro, identidad y motivo.
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    TEST_ASSERT_TRUE(cola.leerRetenido(0, entrada));
+    core::EntradaCuarentena e;
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::RechazadoBackend);
+    TEST_ASSERT_TRUE(e.integra);
+    core::RegistroLectura r1;
+    TEST_ASSERT_TRUE(core::decodificarRegistro(e.registro, r1));
+    TEST_ASSERT_EQUAL_UINT32(1, r1.seqNo);
+    TEST_ASSERT_TRUE(cola.leerRetenido(2, entrada));
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::CrcInvalido);
+    TEST_ASSERT_FALSE(cola.leerRetenido(3, entrada));
+    const std::string j = core::exportarEntradaCuarentena(0, entrada, sizeof(entrada));
+    TEST_ASSERT_TRUE(j.find("retenido_en_cola") != std::string::npos);
+}
+
+/// Tras un reinicio los retenidos siguen en flash y no vuelven a la FIFO.
+void test_retenidos_sobreviven_al_reinicio_y_no_se_reenvian(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    {
+        core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+        cola.montar();
+        guardarN(cola, 1, 12);
+        TransmisorGuion tx;
+        tx.guion = {ResultadoEnvio::Confirmado, ResultadoEnvio::Rechazado};  // retiene el seq 2
+        core::drenar(cola, tx, 100);
+        TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosEnCola());
+    }
+    core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+    const core::InformeMontaje inf = cola.montar();
+    TEST_ASSERT_EQUAL_UINT32(0, inf.pendientes);
+    TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)a.segmentos.count(1));
+    TransmisorGuion tx;
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)tx.enviados.size());
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    TEST_ASSERT_TRUE(cola.leerRetenido(0, entrada));
+    TEST_ASSERT_EQUAL_UINT32(2, (uint32_t)entrada[4 + 8]);  // seq_no del registro retenido
+}
+
+/// Cuando vuelve a haber sitio, el drenaje pasa los retenidos a la cuarentena
+/// y libera el segmento.
+void test_retenidos_pasan_a_cuarentena_cuando_hay_espacio(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+    cola.montar();
+    guardarN(cola, 1, 12);
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Rechazado, ResultadoEnvio::Rechazado};
+    tx.motivo = "lectura_invalida";
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(2, cola.retenidosEnCola());
+
+    a.libres = 1024 * 1024;
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_INT(2, r.retenidosMigrados);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(0, cola.segmentosRetenidos());
+    TEST_ASSERT_EQUAL_UINT32(2, cola.entradasCuarentena());
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(1));  // liberado
+    core::EntradaCuarentena e;
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(&a.cuarentena[0], core::TAM_ENTRADA_CUARENTENA, e));
+    TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::RechazadoBackend);
+    TEST_ASSERT_EQUAL_STRING("retenido_en_cola", e.detalle.c_str());
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)e.registro[8]);
+}
+
+/// La cadena de frío tiene prioridad: el segmento retenido conserva sus
+/// registros mientras la cola no necesite su sitio; cuando una lectura nueva
+/// lo necesita, se borra y sus retenidos quedan contados en NVS con identidad.
+void test_segmento_retenido_cede_su_sitio_solo_cuando_hace_falta(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ConfigCola c = configSinEspacio(10, 3);  // 30 posiciones
+    c.tamBloqueFs = 1;
+    // Sitio para segmentos nuevos (400 B + 2), no para el desborde, que exige
+    // además los bytes comprometidos de la cola.
+    a.libres = 500;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    guardarN(cola, 1, 10);
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Rechazado};
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
+    TEST_ASSERT_EQUAL_UINT32(1, cola.segmentosRetenidos());
+
+    guardarN(cola, 11, 30);  // dos segmentos nuevos: el retenido aún no estorba
+    TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.cuarentenaDescartados);
+
+    // El tercero necesita su posición: la lectura entra y el retenido se cuenta.
+    TEST_ASSERT_TRUE(cola.guardar(lectura(31)) == ResultadoGuardado::Guardado);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosDesalojados());
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.descarteSeq);
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(1));
+    guardarN(cola, 32, 40);
+    TEST_ASSERT_EQUAL_UINT32(30, cola.pendientes());  // capacidad nominal intacta
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.total);
+}
+
+/// Tope de segmentos retenidos (configurable): pasado el tope vuelve el
+/// descarte con evidencia persistente; la FIFO tampoco se detiene.
+void test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    core::ConfigCola c = configSinEspacio(5, 10);
+    c.maxSegmentosRetenidos = 1;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    guardarN(cola, 1, 10);  // segmentos 1 (1-5) y 2 (6-10)
+    TransmisorGuion tx;
+    tx.porDefecto = ResultadoEnvio::Rechazado;
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_FALSE(r.detenido);
+    TEST_ASSERT_EQUAL_INT(5, r.retenidosSinEspacio);   // todo el segmento 1
+    TEST_ASSERT_EQUAL_INT(5, r.descartadosSinEspacio); // el segmento 2 ya no
+    TEST_ASSERT_EQUAL_UINT32(5, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(10, p.guardado.descarteSeq);
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)a.segmentos.count(1));
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(2));
 }
 
 /// HU-07 esc. 1 (comando `cuarentena` de la consola): cada entrada se exporta
@@ -754,7 +930,9 @@ void test_desborde_de_cuarentena_lo_limita_el_espacio_real_no_un_tope(void) {
 /// HU-07 esc. 1 / HU-06: el desborde usa solo el espacio que la cola no
 /// necesita para su capacidad nominal. Aunque haya bytes libres, los que
 /// ocuparán los segmentos que aún faltan quedan para lecturas nuevas: los
-/// rechazados no le quitan capacidad al buffer (se descartan con evidencia).
+/// rechazados no le quitan capacidad al buffer. Los que no caben quedan
+/// retenidos en su segmento (ADR-02) hasta que una lectura nueva necesita el
+/// sitio; entonces se descartan con evidencia.
 void test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola(void) {
     AlmacenMemoria a;
     PerdidasMemoria p;
@@ -772,16 +950,21 @@ void test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola(void) {
     const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
     TEST_ASSERT_FALSE(r.detenido);
     TEST_ASSERT_EQUAL_UINT32(3, cola.entradasCuarentena());
-    TEST_ASSERT_EQUAL_INT(7, r.descartadosSinEspacio);
-    TEST_ASSERT_EQUAL_UINT32(7, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_INT(0, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_INT(7, r.retenidosSinEspacio);
+    TEST_ASSERT_EQUAL_UINT32(7, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.cuarentenaDescartados);
     TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
 
-    // La cola conserva su capacidad nominal entera para lecturas nuevas.
+    // La cola conserva su capacidad nominal entera para lecturas nuevas: el
+    // segmento retenido cede su sitio y sus 7 rechazados quedan contados.
     for (uint32_t s = 11; s <= 110; ++s) {
         TEST_ASSERT_TRUE(cola.guardar(lectura(s)) == ResultadoGuardado::Guardado);
     }
     TEST_ASSERT_EQUAL_UINT32(100, cola.pendientes());
     TEST_ASSERT_EQUAL_UINT32(0, p.guardado.total);
+    TEST_ASSERT_EQUAL_UINT32(7, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.retenidosEnCola());
 }
 
 /// Lo mismo contando como LittleFS: bloques de 4 KB y pares de metadatos del
@@ -1230,6 +1413,11 @@ void run_tests_cola(void) {
     RUN_TEST(test_llenado_banco_no_cuenta_sinteticos_y_cada_perdida_real_una_vez);
     RUN_TEST(test_llenado_banco_saturado_por_bytes_no_cuenta_sinteticos);
     RUN_TEST(test_guardar_lote_por_defecto_cuenta_la_perdida);
+    RUN_TEST(test_rechazo_sin_espacio_se_retiene_en_su_segmento_y_la_fifo_sigue);
+    RUN_TEST(test_retenidos_sobreviven_al_reinicio_y_no_se_reenvian);
+    RUN_TEST(test_retenidos_pasan_a_cuarentena_cuando_hay_espacio);
+    RUN_TEST(test_segmento_retenido_cede_su_sitio_solo_cuando_hace_falta);
+    RUN_TEST(test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia);
     RUN_TEST(test_particiones_alojan_la_capacidad_nominal);
     RUN_TEST(test_el_cerrojo_no_se_sostiene_durante_el_envio);
     RUN_TEST(test_fifo_estricto_entre_segmentos);

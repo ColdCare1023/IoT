@@ -47,9 +47,16 @@ namespace core {
  *    entradas mientras haya espacio físico sobrante: bytes libres reales por
  *    encima de la reserva y de los bloques que la cola necesita para su
  *    capacidad nominal (los rechazados no le quitan sitio a lecturas nuevas).
- *    Límite físico: sin ese espacio, el registro se descarta con evidencia
- *    persistente en NVS (total y la identidad del último) y el drenaje lo
- *    informa para el evento `registros_en_cuarentena`.
+ *    Límite físico (ADR-02, decisión provisional): sin ese espacio el registro
+ *    se RETIENE en su segmento (/tt/retenidos.bin anota segmento, posición y
+ *    motivo antes de mover el cursor): no se borra, no se reenvía y la FIFO
+ *    sigue. El segmento no se libera mientras retenga algo, salvo que una
+ *    lectura nueva necesite su sitio: las lecturas de la cadena de frío tienen
+ *    prioridad y entonces los retenidos se cuentan como descartados en NVS.
+ *    Cuando vuelve a haber sitio, el drenaje los pasa a la cuarentena.
+ *    Pasado `maxSegmentosRetenidos` (o con `retenerSinEspacio = false`) se
+ *    descarta con evidencia persistente en NVS (total y la identidad del
+ *    último) y el drenaje lo informa para el evento `registros_en_cuarentena`.
  *
  * El acceso real a LittleFS y la exclusión mutua entre núcleos viven en
  * `storage/BufferLittleFS`; esta clase se prueba en el host con un almacén
@@ -121,7 +128,23 @@ struct ConfigCola {
     size_t reservaBytesLibres = 16 * 1024;  ///< margen para cursor, CA y COW de LittleFS
     /// Bloque de LittleFS: LittleFS ocupa y libera espacio por bloques enteros.
     size_t tamBloqueFs = 4096;
+    /// HU-07 esc. 1 / ADR-02 (decisión provisional, pendiente de ratificar con
+    /// el asesor): sin sitio en la cuarentena ni en su desborde, el registro se
+    /// RETIENE en su segmento (no se borra) y la FIFO sigue. `false` vuelve a la
+    /// política previa: descartarlo con evidencia persistente en NVS.
+    bool retenerSinEspacio = true;
+    /// Segmentos que pueden quedar retenidos fuera de la FIFO. No le quitan
+    /// capacidad a la cola: cuando una lectura nueva necesita su sitio, el más
+    /// antiguo se borra y sus retenidos se cuentan como descartados (NVS).
+    /// Pasado el tope, el siguiente se descarta con evidencia, como antes.
+    uint32_t maxSegmentosRetenidos = 30;
 };
+
+/// Formato de /tt/retenidos.bin: como mucho estos segmentos y estos registros
+/// por segmento (mapa de bits de 16 B). Con más registros por segmento no se
+/// retiene (se descarta con evidencia, como antes).
+constexpr uint32_t MAX_SEGMENTOS_RETENIDOS = 32;
+constexpr uint32_t MAX_REGISTROS_SEGMENTO_RETENIDO = 128;
 
 /// Bloques que se dejan para metadatos de directorio y copia en escritura de
 /// LittleFS al dimensionar la partición (300 entradas de directorio ocupan
@@ -269,6 +292,23 @@ public:
     bool cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO],
                            const std::string& detalle = std::string(), const SelloTiempo* sello = nullptr);
 
+    /// HU-07 esc. 1 / ADR-02: registros retenidos en su segmento porque no
+    /// cabían en la cuarentena ni en su desborde (no se reenvían ni se borran).
+    uint32_t retenidosEnCola() const;
+    /// Segmentos que conservan algún retenido (dentro o fuera de la FIFO).
+    uint32_t segmentosRetenidos() const { return (uint32_t)_retenidos.size(); }
+    /// Histórico del arranque: veces que se retuvo un registro.
+    uint32_t retenidosHistorico() const { return _retenidosHistorico; }
+    /// Del arranque: retenidos descartados (con evidencia en NVS) porque una
+    /// lectura nueva necesitó el sitio de su segmento.
+    uint32_t retenidosDesalojados() const { return _retenidosDesalojados; }
+    /// Retenido `indice` (por segmento y posición) como una entrada de
+    /// cuarentena v2 con detalle `retenido_en_cola`, para exportarlo.
+    bool leerRetenido(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]);
+    /// Pasa como mucho `max` retenidos a la cuarentena si ya hay sitio y libera
+    /// el segmento que deje de retener. Devuelve cuántos pasó.
+    uint32_t migrarRetenidos(uint32_t max);
+
     /// true si la cuarentena NOMINAL está llena (lo siguiente va al desborde).
     bool cuarentenaLlena();
     /// Bytes (en bloques enteros de LittleFS) que la cola aún necesita para
@@ -319,6 +359,36 @@ private:
         bool sellado;
     };
 
+    /// Segmento que retiene registros (ADR-02): mapa de bits por posición y
+    /// motivo (MotivoCuarentena, 2 bits) de cada retenido.
+    struct SegmentoRetenido {
+        uint32_t id = 0;
+        uint8_t mapa[MAX_REGISTROS_SEGMENTO_RETENIDO / 8] = {0};
+        uint8_t motivos[MAX_REGISTROS_SEGMENTO_RETENIDO / 4] = {0};
+        bool tiene(uint32_t i) const { return (mapa[i / 8] >> (i % 8)) & 1U; }
+        bool vacio() const;
+        MotivoCuarentena motivo(uint32_t i) const {
+            return (MotivoCuarentena)((motivos[i / 4] >> (2 * (i % 4))) & 0x3U);
+        }
+        void poner(uint32_t i, MotivoCuarentena m);
+        void quitar(uint32_t i) { mapa[i / 8] &= (uint8_t)~(1U << (i % 8)); }
+    };
+
+    int _buscarRetenido(uint32_t id) const;
+    bool _estaEnFifo(uint32_t id) const;
+    uint32_t _segmentosFueraDeFifo() const;
+    /// Retiene la cabeza en su segmento y lo persiste ANTES de mover el cursor.
+    bool _retenerCabeza(MotivoCuarentena motivo);
+    bool _persistirRetenidos();
+    void _cargarRetenidos();
+    /// Quita los retenidos de un segmento que se borra (`buffer descartar`).
+    void _olvidarRetenidos(uint32_t id);
+    /// La cabeza dejó de estar retenida (acuse o cuarentena con sitio).
+    void _liberarRetenidoCabeza();
+    /// La cola necesita el sitio: borra el segmento retenido más antiguo fuera
+    /// de la FIFO y cuenta sus retenidos como descartados (NVS).
+    bool _desalojarRetenido();
+
     bool _hayEspacioParaSegmentoNuevo();
     bool _hayEspacioParaDesborde();
     /// Completa con ceros una entrada de cuarentena escrita a medias (las
@@ -351,6 +421,10 @@ private:
 
     uint32_t _cuarentenados = 0;
     uint32_t _erroresEscritura = 0;
+
+    std::vector<SegmentoRetenido> _retenidos;  ///< ordenados por id
+    uint32_t _retenidosHistorico = 0;
+    uint32_t _retenidosDesalojados = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -414,6 +488,10 @@ struct ResumenDrenaje {
     bool cuarentenaLlena = false;
     /// HU-07 esc. 1: iban a cuarentena y no cupieron (sin espacio físico sobrante).
     int descartadosSinEspacio = 0;
+    /// ADR-02: no cupieron y quedaron retenidos en su segmento (no se borran).
+    int retenidosSinEspacio = 0;
+    /// Retenidos que pasaron a la cuarentena al haber sitio otra vez.
+    int retenidosMigrados = 0;
 };
 
 /**
