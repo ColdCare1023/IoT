@@ -6,6 +6,7 @@
 #include <freertos/semphr.h>
 
 #include "../core/ColaLecturas.h"
+#include "../core/MontajeBuffer.h"
 #include "../core/SelloEnvio.h"
 
 /**
@@ -24,10 +25,12 @@ class BufferLittleFS {
 public:
     BufferLittleFS();
 
-    /// Monta LittleFS. Si la partición no se puede montar se formatea (sin
-    /// ello el nodo no podría guardar nada) y `formateado` lo indica: se
-    /// reporta como evento, nunca en silencio.
-    bool begin(bool& formateado, core::InformeMontaje& informe);
+    /// Monta LittleFS (HU-06 esc. 2, core::montarSistemaArchivos): reintenta
+    /// el montaje y, si de verdad no monta, deja la evidencia en NVS ANTES de
+    /// formatear (BUFFER_FORMATEAR_SI_NO_MONTA, decisión pendiente). Nunca en
+    /// silencio: `formateado` y `informeSistemaArchivos()` van al evento `arranque`.
+    bool begin(bool& formateado, core::InformeMontaje& informe, uint32_t bootId);
+    const core::InformeMontajeFS& informeSistemaArchivos() const { return _informeFS; }
 
     core::ResultadoGuardado guardar(const core::RegistroLectura& registro);
     /// Varias lecturas con una escritura por segmento (ver ColaLecturas::guardarLote).
@@ -85,6 +88,20 @@ private:
         size_t bytesLibres() override;
     };
 
+    class LittleFSMontaje : public core::SistemaArchivos {
+    public:
+        bool hayParticion() override;
+        bool montar() override;
+        bool formatearYMontar() override;
+        void esperar(uint32_t ms) override { delay(ms); }
+    };
+
+    class EvidenciaMontajeNVS : public core::PersistenciaMontaje {
+    public:
+        bool cargar(core::EvidenciaMontaje& e) override;
+        bool guardar(const core::EvidenciaMontaje& e) override;
+    };
+
     class PerdidasNVS : public core::PersistenciaPerdidas {
     public:
         bool cargar(core::EstadoPerdidas& estado) override;
@@ -118,6 +135,7 @@ private:
     PerdidasNVS _perdidas;
     SelloLittleFS _sello;
     core::ColaLecturas _cola;
+    core::InformeMontajeFS _informeFS;
 };
 
 #endif  // BUFFER_LITTLEFS_H

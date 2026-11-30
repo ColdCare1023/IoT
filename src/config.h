@@ -148,6 +148,17 @@
 // core::bytesMaximosCuarentena y partitions.csv).
 #define BUFFER_MAX_DESBORDE_CUARENTENA 250
 #define BUFFER_RESERVA_BYTES          (16 * 1024)
+// HU-06 esc. 2: reintentos del montaje de LittleFS antes de considerarlo
+// fallido; la evidencia va a NVS antes de formatear.
+#define BUFFER_INTENTOS_MONTAJE       3
+#define BUFFER_ESPERA_MONTAJE_MS      250
+// DECISIÓN PENDIENTE del equipo (HU-06 esc. 2): 1 = si no monta tras los
+// reintentos se formatea (continuidad del monitoreo; se pierde lo que hubiera,
+// como hasta ahora); 0 = no se formatea (la partición queda intacta para un
+// volcado; el nodo opera sin buffer y cuenta cada lectura como perdida).
+#ifndef BUFFER_FORMATEAR_SI_NO_MONTA
+  #define BUFFER_FORMATEAR_SI_NO_MONTA 1
+#endif
 #define DRENAJE_MAX_POR_CICLO         20
 
 // Pausa entre intentos de drenaje cuando el backend no acusa (backoff propio,

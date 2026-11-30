@@ -134,7 +134,7 @@ sigue reteniendo. El nonce caduca a los 10 min y sirve una vez; el backend lo re
 
 | `event_type` | `detail` | HU |
 |---|---|---|
-| `arranque` | `reset_reason`, `firmware_version`, `intervalo_s`, `fs_formateado`, `consola_protegida`, `particion`, `imagen_a_prueba`, `certificado_cliente`, `flash_cifrada`, `arranque_seguro`, `pendientes_recuperados`, `segmentos_con_cola_parcial`, `bytes_parciales_ignorados`, `cursor_reconstruido` | HU-06 esc. 2, QA |
+| `arranque` | `reset_reason`, `firmware_version`, `intervalo_s`, `fs_formateado`, `consola_protegida`, `particion`, `imagen_a_prueba`, `certificado_cliente`, `flash_cifrada`, `arranque_seguro`, `pendientes_recuperados`, `segmentos_con_cola_parcial`, `bytes_parciales_ignorados`, `cursor_reconstruido`; desde HU-06 esc. 2 también `fs_montaje` (`montado`/`formateado`/`sin_particion`/`fallido`), `fs_intentos_fallidos`, `fs_formateos_total` (histórico en NVS) y `fs_evidencia_persistida` | HU-06 esc. 2, QA |
 | `online` | `rssi_dbm`, `pendientes`, `firmware_version` | HU-13 esc. 3 |
 | `lwt_offline` | *(sin `detail` ni hora; lo publica el broker. Lleva `boot_id` de la sesión: el backend ignora un LWT con `boot_id` menor que el del último `online`)* | HU-13 esc. 1 |
 | `buffer_80` | `ocupacion_pct`, `pendientes`, `capacidad` | HU-06 |

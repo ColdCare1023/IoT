@@ -1249,7 +1249,7 @@ void setup() {
 
     bool formateado = false;
     core::InformeMontaje informe;
-    if (!buffer.begin(formateado, informe)) {
+    if (!buffer.begin(formateado, informe, g_bootId)) {
         LOG_E("Setup", "LittleFS inutilizable: cada lectura se contara como perdida.");
     } else if (formateado) {
         LOG_E("Setup", "LittleFS no montaba y se formateo: buffer vacio.");
@@ -1325,6 +1325,12 @@ void setup() {
         d.sinSigno("intervalo_s", g_config.intervaloMuestreoS);
         d.booleano("mc38_instalado", MC38_INSTALADO != 0);
         d.booleano("fs_formateado", formateado);
+        // HU-06 esc. 2: montaje con reintentos y evidencia persistente en NVS.
+        const core::InformeMontajeFS& fs = buffer.informeSistemaArchivos();
+        d.cadena("fs_montaje", core::nombreResultadoMontaje(fs.resultado));
+        d.sinSigno("fs_intentos_fallidos", fs.intentosFallidos);
+        d.sinSigno("fs_formateos_total", fs.evidencia.formateos);
+        d.booleano("fs_evidencia_persistida", fs.evidenciaPersistida);
         d.booleano("consola_protegida", g_aprovisionadoAlArrancar && !g_huellaServicio.isEmpty());
         d.cadena("particion", particionEnEjecucion());  // IOT-004
         d.booleano("certificado_cliente", mqtt.certificadoCliente());  // IOT-006

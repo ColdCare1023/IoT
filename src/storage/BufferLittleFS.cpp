@@ -2,6 +2,7 @@
 
 #include <LittleFS.h>
 #include <Preferences.h>
+#include <esp_partition.h>
 
 #include <cstdlib>
 
@@ -239,18 +240,81 @@ BufferLittleFS::BufferLittleFS()
       _sello(_mutex, _almacen),
       _cola(_almacen, _perdidas, configCola()) {}
 
-bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe) {
+// =========================================================================
+// Montaje con reintentos y evidencia (HU-06 esc. 2)
+// =========================================================================
+
+bool BufferLittleFS::LittleFSMontaje::hayParticion() {
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                    LITTLEFS_ETIQUETA_PARTICION) != nullptr;
+}
+
+bool BufferLittleFS::LittleFSMontaje::montar() {
+    return LittleFS.begin(false, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION);
+}
+
+bool BufferLittleFS::LittleFSMontaje::formatearYMontar() {
+    return LittleFS.begin(true, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION);
+}
+
+// "fs_montaje" (28 B): 'F''S''M''1', 5 contadores y CRC32 de los bytes 0..23.
+bool BufferLittleFS::EvidenciaMontajeNVS::cargar(core::EvidenciaMontaje& e) {
+    uint8_t b[28];
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, true)) return false;
+    const size_t n = nvs.getBytes("fs_montaje", b, sizeof(b));
+    nvs.end();
+    if (n != sizeof(b) || b[0] != 'F' || b[1] != 'S' || b[2] != 'M' || b[3] != '1') return false;
+    if (core::crc32(b, 24) != leerU32(&b[24])) return false;
+    e.formateos = leerU32(&b[4]);
+    e.ultimoFormateoBoot = leerU32(&b[8]);
+    e.montajesConReintento = leerU32(&b[12]);
+    e.montajesFallidos = leerU32(&b[16]);
+    e.fallosUltimoEpisodio = leerU32(&b[20]);
+    return true;
+}
+
+bool BufferLittleFS::EvidenciaMontajeNVS::guardar(const core::EvidenciaMontaje& e) {
+    uint8_t b[28];
+    b[0] = 'F'; b[1] = 'S'; b[2] = 'M'; b[3] = '1';
+    ponerU32(&b[4], e.formateos);
+    ponerU32(&b[8], e.ultimoFormateoBoot);
+    ponerU32(&b[12], e.montajesConReintento);
+    ponerU32(&b[16], e.montajesFallidos);
+    ponerU32(&b[20], e.fallosUltimoEpisodio);
+    ponerU32(&b[24], core::crc32(b, 24));
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, false)) return false;
+    const bool ok = nvs.putBytes("fs_montaje", b, sizeof(b)) == sizeof(b);
+    nvs.end();
+    return ok;
+}
+
+bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint32_t bootId) {
     formateado = false;
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
 
-    if (!LittleFS.begin(false, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION)) {
-        LOG_E("Buffer", "No se pudo montar LittleFS: se formatea la particion.");
-        if (!LittleFS.begin(true, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION)) {
-            xSemaphoreGiveRecursive(_mutex);
-            return false;
-        }
-        formateado = true;
+    LittleFSMontaje fs;
+    EvidenciaMontajeNVS evidencia;
+    core::PoliticaMontaje politica;
+    politica.intentos = BUFFER_INTENTOS_MONTAJE;
+    politica.esperaMs = BUFFER_ESPERA_MONTAJE_MS;
+    politica.formatearSiNoMonta = BUFFER_FORMATEAR_SI_NO_MONTA != 0;
+    _informeFS = core::montarSistemaArchivos(fs, evidencia, bootId, politica);
+    if (_informeFS.intentosFallidos > 0) {
+        LOG_E("Buffer", "LittleFS no monto en %lu intento(s): %s (evidencia en NVS: %s, formateos=%lu).",
+              (unsigned long)_informeFS.intentosFallidos, core::nombreResultadoMontaje(_informeFS.resultado),
+              _informeFS.evidenciaPersistida ? "si" : "NO", (unsigned long)_informeFS.evidencia.formateos);
     }
+    if (_informeFS.resultado != core::ResultadoMontaje::Montado &&
+        _informeFS.resultado != core::ResultadoMontaje::Formateado) {
+        LOG_E("Buffer", "LittleFS sin montar (%s): no se formatea%s.",
+              core::nombreResultadoMontaje(_informeFS.resultado),
+              _informeFS.resultado == core::ResultadoMontaje::SinParticion ? " (no hay particion)" : "");
+        xSemaphoreGiveRecursive(_mutex);
+        return false;
+    }
+    formateado = _informeFS.resultado == core::ResultadoMontaje::Formateado;
     if (!LittleFS.exists(DIR_BASE)) LittleFS.mkdir(DIR_BASE);
     if (!LittleFS.exists(DIR_COLA)) LittleFS.mkdir(DIR_COLA);
 

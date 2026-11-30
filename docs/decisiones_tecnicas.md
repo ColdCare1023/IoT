@@ -15,6 +15,16 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   cuarentena. `boot_id`, `seq_no`, `captured_at` y valores no pueden alterarse entre captura y envío.
   Costo: un cambio de contrato JSON no reescribe lo ya almacenado (se serializa con el formato vigente;
   `firmware_version` sí es la de captura porque va dentro del registro).
+- **Montaje de LittleFS (HU-06 esc. 2, 29/11/2026).** Antes, al primer fallo de montaje se formateaba
+  la partición entera. Ahora `core::montarSistemaArchivos` reintenta (3 veces, 250 ms entre intentos),
+  no formatea si monta en un reintento y, si de verdad no monta, escribe la evidencia en NVS
+  (`fs_montaje`: formateos, `boot_id` del último, montajes con reintento, intentos fallidos) ANTES de
+  formatear; el evento `arranque` la publica. Sin la partición etiquetada no se formatea nada. Límite:
+  sin montar no hay forma de separar archivos corruptos de válidos; el descarte selectivo lo hace
+  `ColaLecturas::montar` sobre un volumen que monta. **Pendiente de decisión del equipo:** formatear
+  tras los reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`, comportamiento previo: continuidad del
+  monitoreo) o no formatear (`=0`: la partición queda intacta para un volcado con `esptool read_flash`
+  y el nodo opera sin buffer, contando cada lectura como perdida).
 
 ## ADR-02 · Liberar solo con acuse lógico; cuarentena en vez de borrar
 
