@@ -662,9 +662,11 @@ std::string exportarEntradaCuarentena(uint32_t indice, const uint8_t* datos, siz
 }
 
 ResultadoEnvio resultadoDeAck(EstadoAck estado, bool huellaCoincide) {
+    // IOT-008: sin la huella de lo publicado el acuse no decide nada (ni
+    // libera ni manda a cuarentena, que sin espacio descarta): se reintenta.
+    if (!huellaCoincide) return ResultadoEnvio::Fallo;
     if (estado == EstadoAck::Rechazado) return ResultadoEnvio::Rechazado;
-    if (!ackAutorizaLiberar(estado)) return ResultadoEnvio::Fallo;
-    return huellaCoincide ? ResultadoEnvio::Confirmado : ResultadoEnvio::Rechazado;
+    return ackAutorizaLiberar(estado) ? ResultadoEnvio::Confirmado : ResultadoEnvio::Fallo;
 }
 
 }  // namespace core

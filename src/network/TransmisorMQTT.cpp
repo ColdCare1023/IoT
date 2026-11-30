@@ -17,11 +17,10 @@ core::ResultadoEnvio TransmisorMQTT::_desdeAck(const core::RegistroLectura& r, c
     if (resultado == core::ResultadoEnvio::Rechazado) {
         _motivoRechazo = motivo.empty() ? std::string("rejected") : motivo;
     }
-    if (core::ackAutorizaLiberar(estado) && !coincide) {
-        _acksConHuellaAjena++;
-        _motivoRechazo = "huella_ajena";  // IOT-008
-        LOG_E("Tx", "Acuse boot=%lu seq=%lu con huella que no corresponde a lo publicado: a cuarentena "
-                    "(no se borra).", (unsigned long)r.bootId, (unsigned long)r.seqNo);
+    if (!coincide && (core::ackAutorizaLiberar(estado) || estado == core::EstadoAck::Rechazado)) {
+        _acksConHuellaAjena++;  // IOT-008
+        LOG_E("Tx", "Acuse boot=%lu seq=%lu con huella que no corresponde a lo publicado: se conserva en "
+                    "la FIFO y se reintenta.", (unsigned long)r.bootId, (unsigned long)r.seqNo);
     }
     return resultado;
 }

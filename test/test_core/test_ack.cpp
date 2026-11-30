@@ -101,11 +101,19 @@ void test_solo_un_acuse_con_la_huella_de_lo_enviado_libera(void) {
     using core::ResultadoEnvio;
     TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Confirmado, true) == ResultadoEnvio::Confirmado);
     TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Duplicado, true) == ResultadoEnvio::Confirmado);
-    // Huella ajena: NO se borra, va a cuarentena.
-    TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Confirmado, false) == ResultadoEnvio::Rechazado);
-    TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Duplicado, false) == ResultadoEnvio::Rechazado);
-    // Conflicto (BE-001): rejected → cuarentena, coincida o no.
+    // Huella ajena: NO se borra ni sale de la FIFO; se conserva y se reintenta.
+    // (Revisión adversarial del 29/11/2026: la cuarentena ya no es una copia
+    // garantizada, sin espacio se descarta, así que un acuse ajeno no puede
+    // mandar el registro allí.)
+    TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Confirmado, false) == ResultadoEnvio::Fallo);
+    TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Duplicado, false) == ResultadoEnvio::Fallo);
+    // Conflicto (BE-001): rejected con la huella de lo publicado → cuarentena.
     TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Rechazado, true) == ResultadoEnvio::Rechazado);
+    // IOT-008: un rejected también exige la huella. El backend la manda en todos
+    // los acuses (`_publicar_ack_lectura(contenido=message.payload)`); uno ajeno
+    // o falsificado no vacía la FIFO hacia la cuarentena.
+    TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Rechazado, false) == ResultadoEnvio::Fallo);
+    TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Desconocido, true) == ResultadoEnvio::Fallo);
 }
 
 /// HU-07 esc. 1: el acuse `rejected` trae el motivo del backend en `estado`

@@ -87,9 +87,10 @@ Publicar **después** del `COMMIT` en PostgreSQL (nunca antes):
 ```
 
 `content_sha256` (IOT-008) es **obligatorio**: un acuse sin él se ignora. El nodo solo libera el
-registro si la huella coincide con la de un JSON que él mismo publicó para ese `(boot_id, seq_no)`;
-si no coincide, el registro va a **cuarentena** (no se borra) y se cuenta en `acks_huella_ajena`
-de `estado_nodo`. Un conflicto de contenido (misma identidad, valores distintos) se acusa como
+registro si la huella coincide con la de un JSON que él mismo publicó para ese `(boot_id, seq_no)`.
+La huella se exige también en `rejected`: si no coincide, el acuse no decide nada, el registro se
+queda en la FIFO y se reintenta (no se borra ni va a cuarentena), y se cuenta en `acks_huella_ajena`
+de `estado_nodo`. Un flujo continuo de acuses ajenos detiene el drenaje, pero no hace perder lecturas. Un conflicto de contenido (misma identidad, valores distintos) se acusa como
 `rejected` (BE-001), nunca como `duplicate`.
 
 | `status` | Cuándo | Efecto en el nodo |

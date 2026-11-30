@@ -334,9 +334,11 @@ enum class ResultadoEnvio {
 };
 
 /**
- * IOT-008: resultado de un acuse lógico. Un acuse que autoriza liberar pero
- * cuya huella no corresponde a ningún JSON publicado por el nodo se trata
- * como rechazo: el registro va a cuarentena y la copia local se conserva.
+ * IOT-008: resultado de un acuse lógico. Un acuse (committed, duplicate o
+ * rejected) cuya huella no corresponde a ningún JSON publicado por el nodo es
+ * un Fallo: el registro se queda en la FIFO y se reintenta. No va a
+ * cuarentena: sin espacio en el desborde la cuarentena descarta, y un acuse
+ * ajeno o falsificado no puede bastar para sacar una lectura de la cola.
  */
 ResultadoEnvio resultadoDeAck(EstadoAck estado, bool huellaCoincide);
 

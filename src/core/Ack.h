@@ -32,9 +32,10 @@ namespace core {
  * IOT-008: PRUEBA DE CONTENIDO. El acuse trae `content_sha256`, la huella de
  * los bytes exactos que el backend recibió. Solo libera si coincide con la de
  * un JSON que ESTE nodo publicó para ese (boot_id, seq_no) (`MemoriaEnvios`).
- * Un acuse sin huella no se acepta; uno con huella ajena manda el registro a
- * cuarentena: un acuse falso (ACL mal puesta, broker o backend comprometido)
- * ya no basta para borrar la única copia de una lectura.
+ * Un acuse sin huella no se acepta; uno con huella ajena (también un
+ * `rejected`) no libera ni manda a cuarentena: el registro se conserva en la
+ * FIFO y se reintenta. Un acuse falso (ACL mal puesta, broker o backend
+ * comprometido) ya no basta para borrar ni apartar la única copia de una lectura.
  */
 
 enum class EstadoAck : uint8_t { Confirmado, Duplicado, Rechazado, Desconocido };
