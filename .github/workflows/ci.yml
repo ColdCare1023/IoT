@@ -28,10 +28,6 @@ jobs:
           .pio/gen/nodo_core lwt ESP32_FARMACIA_01 1 | grep -q '"event_type":"lwt_offline"'
       - name: Compilar firmware del local y firmware demo
         run: pio run -e esp32dev -e demo
-      # HU-04 esc. 4: la variante sin MC-38 (-DMC38_INSTALADO=0) también debe
-      # compilar. Solo se comprueba; no se publica como artefacto.
-      - name: Compilar firmware sin MC-38 (HU-04 esc. 4)
-        run: pio run -e sin_mc38
       # IOT-010: huella SHA-256 de cada binario, para registrar la versión
       # liberada (firmware_releases del backend) y comprobar lo instalado.
       - name: Huellas SHA-256 de los binarios
@@ -47,3 +43,9 @@ jobs:
             .pio/build/esp32dev/firmware.bin.sha256
             .pio/build/demo/firmware.bin
             .pio/build/demo/firmware.bin.sha256
+      # HU-04 esc. 4: la variante sin MC-38 (-DMC38_INSTALADO=0) también debe
+      # compilar. Solo se comprueba; no se publica como artefacto. Va después
+      # de las huellas: su build dejaba sin .pio/build/esp32dev/firmware.bin
+      # al paso de huellas.
+      - name: Compilar firmware sin MC-38 (HU-04 esc. 4)
+        run: pio run -e sin_mc38
