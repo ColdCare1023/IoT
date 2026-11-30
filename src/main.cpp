@@ -534,9 +534,10 @@ static void atenderConsola() {
         String resto = e1 < 0 ? String() : cmd.substring(e1 + 1);
         resto.trim();
 
-        // IOT-002: con la consola bloqueada solo se aceptan comandos de lectura.
+        // IOT-002: con la consola bloqueada solo se aceptan comandos de lectura
+        // (y no la exportación de registros de la cuarentena).
         const bool hayClave = !g_huellaServicio.isEmpty();
-        if (core::comandoModifica(std::string(verbo.c_str())) &&
+        if (core::comandoRequiereDesbloqueo(std::string(verbo.c_str()), std::string(resto.c_str())) &&
             g_consola.bloqueada(g_aprovisionadoAlArrancar, hayClave, millis())) {
             Serial.println("Consola bloqueada: use 'desbloquear <clave_servicio>'.");
             continue;
@@ -545,7 +546,7 @@ static void atenderConsola() {
         if (verbo == "ayuda" || verbo == "help") {
             Serial.println("Comandos: estado | rssi | nvs set <clave> <valor> | nvs borrar <clave> | "
                            "tls csr [nueva] | tls certificado <base64_der> | tls borrar | "
-                           "reiniciar | desbloquear <clave_servicio> | bloquear | cuarentena"
+                           "reiniciar | desbloquear <clave_servicio> | bloquear | cuarentena [<desde> [n]]"
 #if MODO_DEMO
                            " | demo excursion <temp_C> <n_lecturas>"
 #endif
@@ -583,16 +584,37 @@ static void atenderConsola() {
         } else if (verbo == "estado") {
             imprimirEstado();
         } else if (verbo == "cuarentena") {
-            // HU-07 esc. 1: exporta la cuarentena (una línea JSON por entrada).
-            Serial.printf("[CUARENTENA] entradas=%lu en_desborde=%lu descartadas_sin_espacio=%lu\n",
-                          (unsigned long)buffer.entradasCuarentena(), (unsigned long)buffer.cuarentenaEnDesborde(),
-                          (unsigned long)buffer.cuarentenaDesbordada());
-            const uint32_t n = buffer.exportarCuarentena([](const std::string& l) {
+            // HU-07 esc. 1: contadores y, por páginas acotadas, una línea JSON
+            // por entrada (exportarla de un tirón tenía la tarea de red sin
+            // atender MQTT durante segundos).
+            core::PaginaCuarentena pagina;
+            if (!core::parsearPaginaCuarentena(std::string(resto.c_str()), pagina)) {
+                Serial.printf("Uso: cuarentena [<desde> [n]] (n <= %lu).\n",
+                              (unsigned long)core::CUARENTENA_MAX_POR_PAGINA);
+                continue;
+            }
+            const uint32_t v2 = buffer.entradasCuarentena();
+            const uint32_t total = v2 + buffer.entradasCuarentenaV1();
+            Serial.printf("[CUARENTENA] entradas=%lu (v2=%lu v1=%lu) en_desborde=%lu descartadas_sin_espacio=%lu\n",
+                          (unsigned long)total, (unsigned long)v2, (unsigned long)(total - v2),
+                          (unsigned long)buffer.cuarentenaEnDesborde(), (unsigned long)buffer.cuarentenaDesbordada());
+            if (pagina.resumen) {
+                Serial.printf("[CUARENTENA] exportar: 'cuarentena <desde> [n]' (consola desbloqueada, n <= %lu).\n",
+                              (unsigned long)core::CUARENTENA_MAX_POR_PAGINA);
+                continue;
+            }
+            const uint32_t n = buffer.exportarCuarentena(pagina.desde, pagina.n, [](const std::string& l) {
                 Serial.print("[CUARENTENA] ");
                 Serial.println(l.c_str());
                 alimentarWatchdog();
             });
-            Serial.printf("[CUARENTENA] fin: %lu linea(s).\n", (unsigned long)n);
+            const uint32_t siguiente = pagina.desde + n;
+            if (siguiente < total) {
+                Serial.printf("[CUARENTENA] %lu linea(s); siguiente: 'cuarentena %lu %lu'.\n", (unsigned long)n,
+                              (unsigned long)siguiente, (unsigned long)pagina.n);
+            } else {
+                Serial.printf("[CUARENTENA] fin: %lu linea(s).\n", (unsigned long)n);
+            }
         } else if (verbo == "rssi") {
             imprimirRssi();
         } else if (verbo == "reiniciar") {

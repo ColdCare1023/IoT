@@ -325,40 +325,55 @@ core::ResumenDrenaje BufferLittleFS::drenar(core::Transmisor& transmisor, int ma
     return core::drenar(_cola, transmisor, maxPorCiclo, &_cerrojo);
 }
 
-uint32_t BufferLittleFS::exportarCuarentena(void (*linea)(const std::string&)) {
-    // El mutex se toma por entrada: exportar 500 entradas por la consola no
-    // puede frenar la captura.
-    uint32_t total = 0;
+uint32_t BufferLittleFS::entradasCuarentenaV1() {
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
-    const uint32_t n = _cola.entradasCuarentena();
-    xSemaphoreGiveRecursive(_mutex);
-    for (uint32_t i = 0; i < n; ++i) {
-        uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
-        xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
-        const bool ok = _cola.leerEntradaCuarentena(i, entrada);
-        xSemaphoreGiveRecursive(_mutex);
-        if (!ok) break;
-        linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
-        ++total;
-    }
-    // Cuarentena v1 de un firmware previo: solo lectura, nunca se reescribe.
-    for (uint32_t i = 0;; ++i) {
-        uint8_t entrada[core::TAM_ENTRADA_CUARENTENA_V1];
-        xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
-        bool ok = false;
-        if (LittleFS.exists(RUTA_CUARENTENA_V1)) {
-            File f = LittleFS.open(RUTA_CUARENTENA_V1, "r");
-            if (f) {
-                ok = f.seek((size_t)i * sizeof(entrada)) && f.read(entrada, sizeof(entrada)) == sizeof(entrada);
-                f.close();
-            }
+    uint32_t n = 0;
+    if (LittleFS.exists(RUTA_CUARENTENA_V1)) {
+        File f = LittleFS.open(RUTA_CUARENTENA_V1, "r");
+        if (f) {
+            n = (uint32_t)(f.size() / core::TAM_ENTRADA_CUARENTENA_V1);
+            f.close();
         }
-        xSemaphoreGiveRecursive(_mutex);
-        if (!ok) break;
-        linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
-        ++total;
     }
-    return total;
+    xSemaphoreGiveRecursive(_mutex);
+    return n;
+}
+
+uint32_t BufferLittleFS::exportarCuarentena(uint32_t desde, uint32_t n, void (*linea)(const std::string&)) {
+    // Índice único: primero las v2 y detrás las v1 heredadas. El mutex se
+    // toma por entrada: exportar no puede frenar la captura.
+    xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+    const uint32_t v2 = _cola.entradasCuarentena();
+    xSemaphoreGiveRecursive(_mutex);
+    uint32_t exportadas = 0;
+    for (uint32_t i = desde; exportadas < n; ++i) {
+        if (i < v2) {
+            uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+            xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+            const bool ok = _cola.leerEntradaCuarentena(i, entrada);
+            xSemaphoreGiveRecursive(_mutex);
+            if (!ok) break;
+            linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        } else {
+            // Cuarentena v1 de un firmware previo: solo lectura, nunca se reescribe.
+            uint8_t entrada[core::TAM_ENTRADA_CUARENTENA_V1];
+            xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+            bool ok = false;
+            if (LittleFS.exists(RUTA_CUARENTENA_V1)) {
+                File f = LittleFS.open(RUTA_CUARENTENA_V1, "r");
+                if (f) {
+                    ok = f.seek((size_t)(i - v2) * sizeof(entrada)) &&
+                         f.read(entrada, sizeof(entrada)) == sizeof(entrada);
+                    f.close();
+                }
+            }
+            xSemaphoreGiveRecursive(_mutex);
+            if (!ok) break;
+            linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        }
+        ++exportadas;
+    }
+    return exportadas;
 }
 
 uint32_t BufferLittleFS::descartarPendientes(void (*entreTandas)()) {

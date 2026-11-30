@@ -21,6 +21,24 @@ namespace core {
 /// `bloquear` y `cuarentena` no; todo lo demás sí, incluidos los desconocidos).
 bool comandoModifica(const std::string& verbo);
 
+/// ¿Exige la consola desbloqueada? Todo lo que modifica y, además, exportar
+/// registros de la cuarentena (`cuarentena <desde> [n]`, HU-07 esc. 1): son
+/// lecturas de la cadena de frío. `cuarentena` sin argumentos (contadores) no.
+bool comandoRequiereDesbloqueo(const std::string& verbo, const std::string& argumentos);
+
+/// HU-07 esc. 1: página del comando `cuarentena`. Sin argumentos, solo el
+/// resumen; `<desde> [n]` exporta como mucho `CUARENTENA_MAX_POR_PAGINA`
+/// entradas para no dejar a la tarea de red sin atender MQTT.
+constexpr uint32_t CUARENTENA_POR_PAGINA = 20;
+constexpr uint32_t CUARENTENA_MAX_POR_PAGINA = 50;
+struct PaginaCuarentena {
+    bool resumen = true;
+    uint32_t desde = 0;
+    uint32_t n = 0;
+};
+/// false si los argumentos no son `<desde>` o `<desde> <n>` (enteros ≥ 0, n ≥ 1).
+bool parsearPaginaCuarentena(const std::string& argumentos, PaginaCuarentena& pagina);
+
 /// `nvs set device_id`: los registros pendientes no llevan device_id (se pone
 /// al enviarlos), así que cambiar la identidad con la cola sin vaciar mandaría
 /// lecturas reales como de otro equipo. Solo se permite con la cola vacía o con

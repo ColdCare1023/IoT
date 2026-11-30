@@ -46,8 +46,11 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   imagen previa la lee con un búfer de 44 B (`core::PerdidasEnClaves`).
   Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el detalle del backend (el
   `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del validador local. El comando de
-  consola `cuarentena` la exporta, una línea JSON por entrada, incluida la v1 (`/tt/cuarentena.bin`,
-  44 B) de un firmware previo, que no se toca.
+  consola `cuarentena` da los contadores (también con la consola bloqueada, como `estado`) y
+  `cuarentena <desde> [n]` exporta una página de como mucho 50 entradas, una línea JSON por entrada,
+  incluida la v1 (`/tt/cuarentena.bin`, 44 B) de un firmware previo, que no se toca. Exportar
+  registros exige la consola desbloqueada (IOT-002): son lecturas de la cadena de frío. Las páginas
+  acotan el tiempo sin atender MQTT (≈ 1 s a 115 200 baudios por página).
   **Límite físico, con números.** Por encima de lo nominal el presupuesto deja 39 bloques (desarrollo,
   1472 KB) o 23 (producción, 1408 KB), ≈ 1600 o ≈ 900 entradas de desborde; en el nodo serán algo más
   si los metadatos de LittleFS ocupan menos que los 16 bloques reservados. Una entrada (96 B) ocupa más

@@ -58,9 +58,12 @@ public:
     uint32_t cuarentenaDesbordada();
     uint32_t entradasCuarentena();
     uint32_t cuarentenaEnDesborde();
-    /// HU-07 esc. 1 (comando `cuarentena`): una línea JSON por entrada, v2 y
-    /// luego las v1 heredadas. Devuelve cuántas se exportaron.
-    uint32_t exportarCuarentena(void (*linea)(const std::string&));
+    /// Entradas de la cuarentena v1 heredada (/tt/cuarentena.bin, solo lectura).
+    uint32_t entradasCuarentenaV1();
+    /// HU-07 esc. 1 (comando `cuarentena <desde> [n]`): una línea JSON por
+    /// entrada, como mucho `n` desde el índice `desde` (primero las v2, detrás
+    /// las v1 heredadas). Devuelve cuántas se exportaron.
+    uint32_t exportarCuarentena(uint32_t desde, uint32_t n, void (*linea)(const std::string&));
     uint32_t erroresEscritura();
     core::EstadoPerdidas perdidas();
     size_t bytesLibres();
