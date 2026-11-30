@@ -178,6 +178,181 @@ void test_hu09_esc2_tope_de_espera_nulo_no_desactiva_la_espera(void) {
                      core::EnvioCredenciales::EsperarHora);
 }
 
+// HU-09 esc. 2 (revisión del 29/11/2026): la decisión completa de la conexión
+// vive en el core. Antes MQTTManager combinaba piezas sueltas y volver a su
+// versión anterior dejaba verdes todas las pruebas.
+void test_hu09_esc2_paso_de_conexion_sin_hora_nunca_abre_tls_ni_envia_connect(void) {
+    using core::PasoConexion;
+    const VigenciaCertificado vencido = core::evaluarVigencia(fecha(2024, 1, 1), fecha(2025, 1, 1), 0);
+    // Certificado vencido y época 0: ni TLS ni CONNECT, antes ni después del handshake.
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(0, false, vencido) == PasoConexion::NoIntentarSinHora);
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(0, true, vencido) == PasoConexion::CerrarSinConnectEsperar);
+    // Fallo cerrado: aunque alguien pase "Vigente", sin época el CONNECT no sale.
+    const VigenciaCertificado todas[] = {VigenciaCertificado::Vigente, VigenciaCertificado::SinHora,
+                                         VigenciaCertificado::AunNoValido, VigenciaCertificado::Vencido,
+                                         VigenciaCertificado::FechaInvalida};
+    for (VigenciaCertificado v : todas) {
+        for (uint32_t epoch : {0u, 1u, core::EPOCH_MINIMA_VALIDA - 1}) {
+            TEST_ASSERT_TRUE(core::decidirPasoConexion(epoch, false, v) == PasoConexion::NoIntentarSinHora);
+            TEST_ASSERT_TRUE(core::decidirPasoConexion(epoch, true, v) == PasoConexion::CerrarSinConnectEsperar);
+        }
+    }
+}
+
+void test_hu09_esc2_paso_de_conexion_con_hora(void) {
+    using core::PasoConexion;
+    const uint32_t e = EPOCH_28_11_2026;
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(e, false, VigenciaCertificado::SinHora) == PasoConexion::AbrirTLS);
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(e, true, core::evaluarVigencia(DESDE, HASTA, e)) ==
+                     PasoConexion::EnviarConnect);
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(e, true, core::evaluarVigencia(fecha(2024, 1, 1), fecha(2025, 1, 1), e)) ==
+                     PasoConexion::RechazarFallo);
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(e, true, VigenciaCertificado::AunNoValido) ==
+                     PasoConexion::RechazarFallo);
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(e, true, VigenciaCertificado::FechaInvalida) ==
+                     PasoConexion::RechazarFallo);
+    // La cadena no se pudo evaluar (p. ej. la hora se evaluó con otra época): sin CONNECT.
+    TEST_ASSERT_TRUE(core::decidirPasoConexion(e, true, VigenciaCertificado::SinHora) ==
+                     PasoConexion::CerrarSinConnectEsperar);
+}
+
+namespace {
+
+/// Canal falso: registra qué hizo la secuencia de conexión con el broker.
+class CanalFalso : public core::CanalBroker {
+public:
+    uint32_t epoch = 0;
+    uint32_t epochTrasTls = 0;  ///< época que se lee después del handshake
+    bool enfriado = true;
+    bool tlsOk = true;
+    bool connectOk = true;
+    FechaX509 desde = DESDE;
+    FechaX509 hasta = HASTA;
+
+    int tlsAbiertos = 0;
+    int tlsCerrados = 0;
+    int connects = 0;
+    int vigenciasEvaluadas = 0;
+    bool tlsAbierto = false;
+
+    uint32_t epochAhora() override { return tlsAbierto ? epochTrasTls : epoch; }
+    bool puedeIntentar() override { return enfriado; }
+    bool abrirTLS() override {
+        tlsAbiertos++;
+        tlsAbierto = tlsOk;
+        return tlsOk;
+    }
+    VigenciaCertificado vigenciaCadena(uint32_t epochAhora) override {
+        vigenciasEvaluadas++;
+        return core::evaluarVigencia(desde, hasta, epochAhora);
+    }
+    void cerrarTLS() override {
+        tlsCerrados++;
+        tlsAbierto = false;
+    }
+    bool enviarConnect() override {
+        TEST_ASSERT_TRUE_MESSAGE(tlsAbierto, "CONNECT sin TLS");
+        connects++;
+        return connectOk;
+    }
+};
+
+}  // namespace
+
+void test_hu09_esc2_secuencia_vencido_sin_sntp_no_transmite_credenciales(void) {
+    using core::ResultadoConexionBroker;
+    CanalFalso canal;
+    canal.desde = fecha(2024, 1, 1);
+    canal.hasta = fecha(2025, 1, 1);  // vencido
+    canal.epoch = 0;                  // sin SNTP
+    canal.epochTrasTls = 0;
+    for (int i = 0; i < 10; ++i) {
+        TEST_ASSERT_TRUE(core::conectarBroker(canal).resultado == ResultadoConexionBroker::SinHora);
+    }
+    TEST_ASSERT_EQUAL_INT(0, canal.tlsAbiertos);
+    TEST_ASSERT_EQUAL_INT(0, canal.connects);
+}
+
+void test_hu09_esc2_secuencia_hora_perdida_tras_el_handshake_cierra_sin_connect(void) {
+    using core::ResultadoConexionBroker;
+    CanalFalso canal;
+    canal.epoch = EPOCH_28_11_2026;
+    canal.epochTrasTls = 0;  // la época leída después del TLS ya no es válida
+    const core::IntentoConexionBroker intento = core::conectarBroker(canal);
+    TEST_ASSERT_TRUE(intento.resultado == ResultadoConexionBroker::SinHora);
+    TEST_ASSERT_EQUAL_INT(1, canal.tlsAbiertos);
+    TEST_ASSERT_EQUAL_INT(1, canal.tlsCerrados);
+    TEST_ASSERT_EQUAL_INT(0, canal.connects);
+}
+
+void test_hu09_esc2_secuencia_con_hora(void) {
+    using core::ResultadoConexionBroker;
+    // Vigente: TLS, vigencia y recién entonces el CONNECT.
+    CanalFalso vigente;
+    vigente.epoch = vigente.epochTrasTls = EPOCH_28_11_2026;
+    core::IntentoConexionBroker intento = core::conectarBroker(vigente);
+    TEST_ASSERT_TRUE(intento.resultado == ResultadoConexionBroker::Conectado);
+    TEST_ASSERT_TRUE(intento.vigencia == VigenciaCertificado::Vigente);
+    TEST_ASSERT_EQUAL_INT(1, vigente.vigenciasEvaluadas);
+    TEST_ASSERT_EQUAL_INT(1, vigente.connects);
+    TEST_ASSERT_EQUAL_INT(0, vigente.tlsCerrados);
+
+    // Vencido: se cierra el socket sin CONNECT; es un fallo del intento.
+    CanalFalso vencido;
+    vencido.epoch = vencido.epochTrasTls = EPOCH_28_11_2026;
+    vencido.desde = fecha(2024, 1, 1);
+    vencido.hasta = fecha(2025, 1, 1);
+    intento = core::conectarBroker(vencido);
+    TEST_ASSERT_TRUE(intento.resultado == ResultadoConexionBroker::CertificadoRechazado);
+    TEST_ASSERT_TRUE(intento.vigencia == VigenciaCertificado::Vencido);
+    TEST_ASSERT_EQUAL_INT(1, vencido.tlsCerrados);
+    TEST_ASSERT_EQUAL_INT(0, vencido.connects);
+
+    // Aún no válido: igual.
+    CanalFalso futuro;
+    futuro.epoch = futuro.epochTrasTls = EPOCH_28_11_2026;
+    futuro.desde = fecha(2027, 1, 1);
+    futuro.hasta = fecha(2028, 1, 1);
+    TEST_ASSERT_TRUE(core::conectarBroker(futuro).resultado == ResultadoConexionBroker::CertificadoRechazado);
+    TEST_ASSERT_EQUAL_INT(0, futuro.connects);
+
+    // TLS rechazado (CA/hostname): ni vigencia ni CONNECT.
+    CanalFalso tls;
+    tls.epoch = tls.epochTrasTls = EPOCH_28_11_2026;
+    tls.tlsOk = false;
+    TEST_ASSERT_TRUE(core::conectarBroker(tls).resultado == ResultadoConexionBroker::TlsFallido);
+    TEST_ASSERT_EQUAL_INT(0, tls.vigenciasEvaluadas);
+    TEST_ASSERT_EQUAL_INT(0, tls.connects);
+
+    // Enfriamiento entre intentos: ni siquiera TLS.
+    CanalFalso enfriando;
+    enfriando.epoch = enfriando.epochTrasTls = EPOCH_28_11_2026;
+    enfriando.enfriado = false;
+    TEST_ASSERT_TRUE(core::conectarBroker(enfriando).resultado == ResultadoConexionBroker::Enfriamiento);
+    TEST_ASSERT_EQUAL_INT(0, enfriando.tlsAbiertos);
+
+    // El broker rechaza el CONNECT (credencial): se informa aparte.
+    CanalFalso rechazo;
+    rechazo.epoch = rechazo.epochTrasTls = EPOCH_28_11_2026;
+    rechazo.connectOk = false;
+    TEST_ASSERT_TRUE(core::conectarBroker(rechazo).resultado == ResultadoConexionBroker::ConnectRechazado);
+    TEST_ASSERT_EQUAL_INT(1, rechazo.connects);
+}
+
+void test_hu09_esc2_sin_hora_tampoco_consume_el_enfriamiento(void) {
+    // Sin hora no se consulta el enfriamiento: en cuanto llegue SNTP se intenta.
+    class CanalContador : public CanalFalso {
+    public:
+        int consultas = 0;
+        bool puedeIntentar() override {
+            consultas++;
+            return true;
+        }
+    } canal;
+    core::conectarBroker(canal);
+    TEST_ASSERT_EQUAL_INT(0, canal.consultas);
+}
+
 void run_tests_certificado(void) {
     RUN_TEST(test_epoch_de_fechas_conocidas);
     RUN_TEST(test_fechas_fuera_de_rango_son_invalidas);
@@ -194,4 +369,10 @@ void run_tests_certificado(void) {
     RUN_TEST(test_hu09_esc2_espera_de_hora_termina_con_sntp);
     RUN_TEST(test_hu09_esc2_espera_de_hora_sobrevive_al_desbordamiento_de_millis);
     RUN_TEST(test_hu09_esc2_tope_de_espera_nulo_no_desactiva_la_espera);
+    RUN_TEST(test_hu09_esc2_paso_de_conexion_sin_hora_nunca_abre_tls_ni_envia_connect);
+    RUN_TEST(test_hu09_esc2_paso_de_conexion_con_hora);
+    RUN_TEST(test_hu09_esc2_secuencia_vencido_sin_sntp_no_transmite_credenciales);
+    RUN_TEST(test_hu09_esc2_secuencia_hora_perdida_tras_el_handshake_cierra_sin_connect);
+    RUN_TEST(test_hu09_esc2_secuencia_con_hora);
+    RUN_TEST(test_hu09_esc2_sin_hora_tampoco_consume_el_enfriamiento);
 }

@@ -16,8 +16,9 @@ namespace core {
  *
  * Sin hora fiable (`epoch` < 2024-01-01) no se puede decidir: se devuelve
  * `SinHora`. Desde el 29/11/2026 eso NO autoriza el CONNECT: sin hora el nodo
- * no envía el token y espera a SNTP (`decidirEnvioCredenciales`,
- * `EsperaHoraCertificado`). Antes la sesión se abría y la vigencia se revisaba
+ * no envía el token y espera a SNTP. La secuencia entera (hora → TLS →
+ * vigencia → CONNECT) es `conectarBroker`, guiada por `decidirPasoConexion`;
+ * MQTTManager solo le presta el canal real (`CanalBroker`). Antes la sesión se abría y la vigencia se revisaba
  * al llegar la hora: con un certificado vencido, el token ya había salido.
  */
 
@@ -74,6 +75,60 @@ EnvioCredenciales decidirEnvioCredenciales(VigenciaCertificado vigencia);
 /// true si `epochAhora` permite evaluar la vigencia (época ≥ 2024-01-01). Sin
 /// ella no tiene sentido ni el handshake TLS: el CONNECT no podría salir.
 bool horaPermiteEvaluarVigencia(uint32_t epochAhora);
+
+/// HU-09 esc. 2: siguiente paso de la conexión con el broker.
+enum class PasoConexion : uint8_t {
+    NoIntentarSinHora,        ///< sin época válida: ni TLS ni CONNECT; se espera a SNTP
+    AbrirTLS,                 ///< hay hora: handshake TLS (CA + nombre), sin CONNECT todavía
+    EnviarConnect,            ///< TLS abierto y cadena vigente: sale el CONNECT con el token
+    CerrarSinConnectEsperar,  ///< TLS abierto pero sin hora o vigencia sin decidir: cerrar y esperar
+    RechazarFallo,            ///< vencido, aún no válido o fecha corrupta: cerrar; intento fallido
+};
+
+/// Toda la decisión de la conexión en un punto. `vigencia` solo se mira con el
+/// TLS establecido. Sin época válida nunca devuelve `AbrirTLS` ni
+/// `EnviarConnect`, cualquiera sea la vigencia recibida (fallo cerrado).
+PasoConexion decidirPasoConexion(uint32_t epochAhora, bool tlsEstablecido, VigenciaCertificado vigencia);
+
+/**
+ * Lo que la secuencia de conexión necesita del cliente real (WiFiClientSecure
+ * + lwmqtt en MQTTManager; un doble en las pruebas nativas). Sin lógica: cada
+ * método hace una sola cosa.
+ */
+class CanalBroker {
+public:
+    virtual ~CanalBroker() = default;
+    /// Época actual (0 si no hay SNTP en este arranque).
+    virtual uint32_t epochAhora() = 0;
+    /// Enfriamiento/backoff entre intentos: true si toca intentar ahora (y lo anota).
+    virtual bool puedeIntentar() = 0;
+    /// Solo el handshake TLS (CA + nombre del servidor). No envía nada MQTT.
+    virtual bool abrirTLS() = 0;
+    /// Peor vigencia de la cadena que envió el broker, evaluada en `epochAhora`.
+    virtual VigenciaCertificado vigenciaCadena(uint32_t epochAhora) = 0;
+    virtual void cerrarTLS() = 0;
+    /// CONNECT MQTT con el token sobre el TLS ya abierto. true con CONNACK aceptado.
+    virtual bool enviarConnect() = 0;
+};
+
+enum class ResultadoConexionBroker : uint8_t {
+    Conectado,
+    SinHora,               ///< retenido por falta de hora: no es un fallo del broker
+    Enfriamiento,          ///< aún no toca reintentar
+    TlsFallido,            ///< CA/hostname, timeout del handshake o red caída
+    CertificadoRechazado,  ///< vigencia inválida: socket cerrado sin enviar credenciales
+    ConnectRechazado,      ///< el broker no aceptó el CONNECT (credencial, sin CONNACK)
+};
+
+struct IntentoConexionBroker {
+    ResultadoConexionBroker resultado = ResultadoConexionBroker::SinHora;
+    VigenciaCertificado vigencia = VigenciaCertificado::SinHora;  ///< la evaluada tras el TLS
+};
+
+/// HU-09 esc. 2: secuencia completa hasta el CONNECT, guiada por
+/// `decidirPasoConexion`. La época se vuelve a leer tras el handshake y la
+/// misma se usa para evaluar la cadena y para decidir.
+IntentoConexionBroker conectarBroker(CanalBroker& canal);
 
 /**
  * Espera de la hora SNTP antes del CONNECT (HU-09 esc. 2).

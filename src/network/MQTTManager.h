@@ -99,8 +99,10 @@ public:
 private:
     bool _cargarCA();
     void _alRecibir(String& topico, String& payload);
-    /// HU-09 esc. 2: vigencia de la cadena del broker con la hora SNTP.
-    core::VigenciaCertificado _vigenciaBroker();
+    /// HU-09 esc. 2: vigencia de la cadena del broker en la época `ahora`.
+    core::VigenciaCertificado _vigenciaBroker(uint32_t ahora);
+    /// HU-09 esc. 2: adaptador de core::CanalBroker (la decisión es del core).
+    class CanalMqtt;
     /// HU-09 esc. 2: registra que el CONNECT se retuvo por falta de hora.
     void _retenerSinHora();
 

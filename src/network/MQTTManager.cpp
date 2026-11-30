@@ -86,15 +86,55 @@ void MQTTManager::configurar(const String& host, const String& deviceId, const S
     _mqtt.onMessage([this](String& topico, String& payload) { _alRecibir(topico, payload); });
 }
 
+// HU-09 esc. 2: el canal real de la secuencia core::conectarBroker. Cada
+// método hace una sola cosa; qué se hace y en qué orden lo decide el core.
+class MQTTManager::CanalMqtt : public core::CanalBroker {
+public:
+    explicit CanalMqtt(MQTTManager& m) : _m(m) {}
+
+    uint32_t epochAhora() override { return ::epochAhora(); }
+
+    bool puedeIntentar() override {
+        // Enfriamiento mínimo entre intentos: el handshake TLS es caro (RAM y
+        // tiempo) y un broker que rechaza credenciales no cambia de opinión en 1 s.
+        const uint32_t ahora = millis();
+        if (_m._ultimoIntentoMs != 0 && !_m._reintento.debeIntentar(ahora, _m._ultimoIntentoMs)) return false;
+        _m._ultimoIntentoMs = ahora;
+        LOG_I("MQTT", "Conectando a %s:%d como '%s'...", _m._host.c_str(), MQTT_PORT, _m._deviceId.c_str());
+        return true;
+    }
+
+    bool abrirTLS() override {
+        // Primero solo TLS (CA + nombre del servidor). El CONNECT, que lleva el
+        // token, sale recién cuando el core lo autoriza.
+        _m._tls.stop();
+        const bool ok = _m._tls.connect(_m._host.c_str(), MQTT_PORT);
+        alimentarWatchdog();
+        return ok;
+    }
+
+    core::VigenciaCertificado vigenciaCadena(uint32_t epoch) override { return _m._vigenciaBroker(epoch); }
+
+    void cerrarTLS() override { _m._tls.stop(); }
+
+    bool enviarConnect() override {
+        return _m._mqtt.connect(_m._deviceId.c_str(), _m._deviceId.c_str(), _m._token.c_str(), /*skip=*/true);
+    }
+
+private:
+    MQTTManager& _m;
+};
+
 bool MQTTManager::conectar() {
     if (_mqtt.connected()) return true;
     if (!_caCargada || !_aprovisionado) return false;  // fallo cerrado
 
-    // HU-09 esc. 2: sin hora SNTP no se puede comprobar la vigencia del
-    // certificado del broker y el CONNECT lleva el token: no se intenta, ni
-    // siquiera el TLS. No cuenta como fallo del broker; la captura sigue
-    // guardando en LittleFS y se vuelve a mirar en la próxima vuelta.
-    if (!core::horaPermiteEvaluarVigencia(epochAhora())) {
+    CanalMqtt canal(*this);
+    const core::IntentoConexionBroker intento = core::conectarBroker(canal);
+    using R = core::ResultadoConexionBroker;
+    if (intento.resultado == R::SinHora) {
+        // Sin hora SNTP no se puede comprobar la vigencia: no salió el CONNECT.
+        // No cuenta como fallo del broker; la captura sigue guardando en LittleFS.
         _retenerSinHora();
         return false;
     }
@@ -103,53 +143,37 @@ bool MQTTManager::conectar() {
               (unsigned long)(_esperaHora.esperaMs(millis()) / 1000));
         _esperaHora.registrarHora();
     }
-
-    // Enfriamiento mínimo entre intentos: el handshake TLS es caro (RAM y
-    // tiempo) y un broker que rechaza credenciales no cambia de opinión en 1 s.
-    const uint32_t ahora = millis();
-    if (_ultimoIntentoMs != 0 && !_reintento.debeIntentar(ahora, _ultimoIntentoMs)) return false;
-    _ultimoIntentoMs = ahora;
-
-    LOG_I("MQTT", "Conectando a %s:%d como '%s'...", _host.c_str(), MQTT_PORT, _deviceId.c_str());
-    // HU-09 esc. 2: primero solo TLS (CA + nombre del servidor). El CONNECT, que
-    // lleva el token, sale recién cuando la vigencia del certificado se comprobó.
-    _tls.stop();
-    if (!_tls.connect(_host.c_str(), MQTT_PORT)) {
-        _reintento.registrarFallo();
-        _fallosTotales++;
-        LOG_E("MQTT", "Conexion rechazada: TLS sin establecer.");
-        LOG_E("MQTT", "  -> TLS rechazado (CA/hostname), timeout del handshake o red caida (HU-09).");
-        return false;
-    }
-    alimentarWatchdog();
-    const core::VigenciaCertificado vigencia = _vigenciaBroker();
-    const core::EnvioCredenciales envio = core::decidirEnvioCredenciales(vigencia);
-    if (envio == core::EnvioCredenciales::EsperarHora) {
-        // No debería ocurrir (la hora se comprobó arriba), pero si la vigencia
-        // no se pudo decidir el token tampoco sale.
-        _tls.stop();
-        _retenerSinHora();
-        return false;
-    }
-    if (envio == core::EnvioCredenciales::Rechazar) {
-        _tls.stop();
-        _reintento.registrarFallo();
-        _fallosTotales++;
-        LOG_E("MQTT", "Certificado del broker %s: conexion rechazada sin enviar credenciales (HU-09).",
-              core::nombreVigencia(vigencia));
-        return false;
-    }
-    if (!_mqtt.connect(_deviceId.c_str(), _deviceId.c_str(), _token.c_str(), /*skip=*/true)) {
-        const int rc = (int)_mqtt.returnCode();
-        _reintento.registrarFallo();
-        _fallosTotales++;
-        LOG_E("MQTT", "Conexion rechazada: lastError=%d returnCode=%d.", (int)_mqtt.lastError(), rc);
-        if (rc == LWMQTT_BAD_USERNAME_OR_PASSWORD || rc == LWMQTT_NOT_AUTHORIZED) {
-            LOG_E("MQTT", "  -> credencial invalida o revocada (HU-10/HU-44).");
-        } else if (rc == 0) {
-            LOG_E("MQTT", "  -> sin CONNACK: el broker no respondio al CONNECT o la red cayo.");
+    switch (intento.resultado) {
+        case R::Enfriamiento:
+            return false;
+        case R::TlsFallido:
+            _reintento.registrarFallo();
+            _fallosTotales++;
+            LOG_E("MQTT", "Conexion rechazada: TLS sin establecer.");
+            LOG_E("MQTT", "  -> TLS rechazado (CA/hostname), timeout del handshake o red caida (HU-09).");
+            return false;
+        case R::CertificadoRechazado:
+            _reintento.registrarFallo();
+            _fallosTotales++;
+            LOG_E("MQTT", "Certificado del broker %s: conexion rechazada sin enviar credenciales (HU-09).",
+                  core::nombreVigencia(intento.vigencia));
+            return false;
+        case R::ConnectRechazado: {
+            const int rc = (int)_mqtt.returnCode();
+            _reintento.registrarFallo();
+            _fallosTotales++;
+            LOG_E("MQTT", "Conexion rechazada: lastError=%d returnCode=%d.", (int)_mqtt.lastError(), rc);
+            if (rc == LWMQTT_BAD_USERNAME_OR_PASSWORD || rc == LWMQTT_NOT_AUTHORIZED) {
+                LOG_E("MQTT", "  -> credencial invalida o revocada (HU-10/HU-44).");
+            } else if (rc == 0) {
+                LOG_E("MQTT", "  -> sin CONNACK: el broker no respondio al CONNECT o la red cayo.");
+            }
+            return false;
         }
-        return false;
+        case R::Conectado:
+            break;
+        default:
+            return false;  // valor desconocido: fallo cerrado
     }
     _reintento.registrarExito();
     // El CONNECT agotó su tramo; cada SUBACK puede esperar otro plazo de
@@ -187,12 +211,11 @@ void MQTTManager::_retenerSinHora() {
     reintentarSNTP();
 }
 
-core::VigenciaCertificado MQTTManager::_vigenciaBroker() {
+core::VigenciaCertificado MQTTManager::_vigenciaBroker(uint32_t ahora) {
     // mbedTLS (sin CONFIG_MBEDTLS_HAVE_TIME_DATE) ya validó CA y nombre, no las
     // fechas. Se revisa toda la cadena que envió el broker (hoja e intermedias).
     const mbedtls_x509_crt* crt = _tls.getPeerCertificate();
     if (crt == nullptr) return core::VigenciaCertificado::FechaInvalida;  // fallo cerrado
-    const uint32_t ahora = epochAhora();
     core::VigenciaCertificado peor = core::VigenciaCertificado::Vigente;
     for (; crt != nullptr; crt = crt->next) {
         if (crt->version == 0) continue;  // nodo vacío de la lista
