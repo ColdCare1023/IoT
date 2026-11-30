@@ -445,6 +445,9 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
         _perdidas.descarteBoot = leerU32(&bruto[4]);
         _perdidas.descarteSeq = leerU32(&bruto[8]);
         _perdidas.descarteMotivo = (uint8_t)motivo;
+        _perdidas.descarteDesdeBoot = _perdidas.descarteBoot;
+        _perdidas.descarteDesdeSeq = _perdidas.descarteSeq;
+        _perdidas.descarteLote = 1;
         _persistencia.guardar(_perdidas);
     }
     _avanzarCursor();
@@ -683,16 +686,23 @@ bool ColaLecturas::_desalojarRetenido() {
         const SegmentoRetenido r = _retenidos[k];
         if (_estaEnFifo(r.id)) continue;
         uint32_t n = 0;
+        uint32_t primero = 0;
         uint32_t ultimo = 0;
         for (uint32_t pos = 0; pos < MAX_REGISTROS_SEGMENTO_RETENIDO; ++pos) {
             if (!r.tiene(pos)) continue;
+            if (n == 0) primero = pos;
             n++;
             ultimo = pos;
         }
-        // Evidencia persistente ANTES de borrar: total e identidad del último.
+        // Evidencia persistente ANTES de borrar: total y rango (primero, último, cuántos).
+        uint8_t brutoPrimero[TAM_REGISTRO] = {0};
+        _almacen.leer(r.id, (size_t)primero * TAM_REGISTRO, brutoPrimero, TAM_REGISTRO);
         uint8_t bruto[TAM_REGISTRO] = {0};
         _almacen.leer(r.id, (size_t)ultimo * TAM_REGISTRO, bruto, TAM_REGISTRO);
         _perdidas.cuarentenaDescartados += n;
+        _perdidas.descarteDesdeBoot = leerU32(&brutoPrimero[4]);
+        _perdidas.descarteDesdeSeq = leerU32(&brutoPrimero[8]);
+        _perdidas.descarteLote = n;
         _perdidas.descarteBoot = leerU32(&bruto[4]);
         _perdidas.descarteSeq = leerU32(&bruto[8]);
         _perdidas.descarteMotivo = (uint8_t)_motivoDeCodigo(r.codigo(ultimo), _descriptores);

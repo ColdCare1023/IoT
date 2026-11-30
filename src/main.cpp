@@ -608,6 +608,14 @@ static void atenderConsola() {
                           "descartadas_sin_espacio=%lu\n",
                           (unsigned long)total, (unsigned long)v2, (unsigned long)v1, (unsigned long)retenidos,
                           (unsigned long)buffer.cuarentenaEnDesborde(), (unsigned long)buffer.cuarentenaDesbordada());
+            if (buffer.cuarentenaDesbordada() > 0) {
+                // HU-06 esc. 3: rango del último lote descartado (NVS, sobrevive al reinicio).
+                const core::EstadoPerdidas pd = buffer.perdidas();
+                Serial.printf("[CUARENTENA] ultimo_lote: %lu registro(s) desde %lu/%lu hasta %lu/%lu (boot_id/seq_no)\n",
+                              (unsigned long)pd.descarteLote, (unsigned long)pd.descarteDesdeBoot,
+                              (unsigned long)pd.descarteDesdeSeq, (unsigned long)pd.descarteBoot,
+                              (unsigned long)pd.descarteSeq);
+            }
             if (pagina.resumen) {
                 Serial.printf("[CUARENTENA] exportar: 'cuarentena <desde> [n]' (consola desbloqueada, n <= %lu).\n",
                               (unsigned long)core::CUARENTENA_MAX_POR_PAGINA);
@@ -1248,6 +1256,10 @@ static void taskRed(void*) {
                     const core::EstadoPerdidas p = buffer.perdidas();
                     d.sinSigno("ultimo_descartado_boot_id", p.descarteBoot);
                     d.sinSigno("ultimo_descartado_seq_no", p.descarteSeq);
+                    // HU-06 esc. 3: rango del último lote (un segmento retenido desalojado son varios).
+                    d.sinSigno("ultimo_lote_desde_boot_id", p.descarteDesdeBoot);
+                    d.sinSigno("ultimo_lote_desde_seq_no", p.descarteDesdeSeq);
+                    d.sinSigno("ultimo_lote_registros", p.descarteLote);
                     d.cadena("ultimo_descartado_motivo",
                              core::nombreMotivoCuarentena((core::MotivoCuarentena)p.descarteMotivo));
                     LOG_E("Red", "%d registro(s) sin espacio en cuarentena ni en su desborde: descartados "

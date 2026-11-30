@@ -67,6 +67,9 @@ static core::EstadoPerdidas estadoConDescartes() {
     e.descarteBoot = 4;
     e.descarteSeq = 812;
     e.descarteMotivo = 3;
+    e.descarteDesdeBoot = 4;
+    e.descarteDesdeSeq = 790;
+    e.descarteLote = 23;
     return e;
 }
 
@@ -122,19 +125,48 @@ void test_descartes_de_cuarentena_en_clave_propia(void) {
     TEST_ASSERT_EQUAL_UINT32(0, e.cuarentenaDescartados);
 }
 
+/// HU-06 esc. 3: el rango del último lote descartado va en una clave aparte
+/// ("cuar_rango"): "cuar_desc" conserva sus 24 B y una imagen previa (rollback
+/// OTA) la sigue leyendo entera.
+void test_rango_de_descartes_en_clave_propia(void) {
+    ClavesMemoria nvs;
+    {
+        core::PerdidasEnClaves persistencia(nvs);
+        TEST_ASSERT_TRUE(persistencia.guardar(estadoConDescartes()));
+    }
+    TEST_ASSERT_EQUAL_UINT32(24u, (uint32_t)nvs.blobs[core::CLAVE_NVS_DESCARTES_CUARENTENA].size());
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)core::TAM_NVS_RANGO_DESCARTES,
+                             (uint32_t)nvs.blobs[core::CLAVE_NVS_RANGO_DESCARTES].size());
+    core::PerdidasEnClaves persistencia(nvs);
+    core::EstadoPerdidas e;
+    TEST_ASSERT_TRUE(persistencia.cargar(e));
+    TEST_ASSERT_EQUAL_UINT32(4, e.descarteDesdeBoot);
+    TEST_ASSERT_EQUAL_UINT32(790, e.descarteDesdeSeq);
+    TEST_ASSERT_EQUAL_UINT32(23, e.descarteLote);
+    TEST_ASSERT_EQUAL_UINT32(812, e.descarteSeq);
+
+    // Dañada: se ignora sin perder el resto.
+    nvs.blobs[core::CLAVE_NVS_RANGO_DESCARTES][5] ^= 0xFF;
+    core::PerdidasEnClaves otra(nvs);
+    core::EstadoPerdidas f;
+    TEST_ASSERT_TRUE(otra.cargar(f));
+    TEST_ASSERT_EQUAL_UINT32(9, f.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(0, f.descarteLote);
+}
+
 /// NVS se desgasta: guardar solo reescribe la clave cuyo contenido cambió.
 void test_guardar_solo_reescribe_la_clave_que_cambio(void) {
     ClavesMemoria nvs;
     core::PerdidasEnClaves persistencia(nvs);
     core::EstadoPerdidas e = estadoConDescartes();
     persistencia.guardar(e);
-    TEST_ASSERT_EQUAL_INT(2, nvs.escrituras);
+    TEST_ASSERT_EQUAL_INT(3, nvs.escrituras);  // PER1, descartes y rango
     e.cuarentenaDescartados++;
     persistencia.guardar(e);
-    TEST_ASSERT_EQUAL_INT(3, nvs.escrituras);  // solo la de descartes
+    TEST_ASSERT_EQUAL_INT(4, nvs.escrituras);  // solo la de descartes
     e.total++;
     persistencia.guardar(e);
-    TEST_ASSERT_EQUAL_INT(4, nvs.escrituras);  // solo PER1
+    TEST_ASSERT_EQUAL_INT(5, nvs.escrituras);  // solo PER1
 }
 
 void test_sin_nada_guardado_no_carga(void) {
@@ -147,6 +179,7 @@ void test_sin_nada_guardado_no_carga(void) {
 void run_tests_perdidas_nvs(void) {
     RUN_TEST(test_rollback_ota_sigue_leyendo_perdidas_per1);
     RUN_TEST(test_descartes_de_cuarentena_en_clave_propia);
+    RUN_TEST(test_rango_de_descartes_en_clave_propia);
     RUN_TEST(test_guardar_solo_reescribe_la_clave_que_cambio);
     RUN_TEST(test_sin_nada_guardado_no_carga);
 }

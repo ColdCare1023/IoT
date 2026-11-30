@@ -837,6 +837,52 @@ void test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia(void) {
     TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(2));
 }
 
+/// HU-06 esc. 3 (opcional de la matriz): el descarte de cuarentena deja en NVS
+/// el RANGO afectado, no solo el último. Un segmento retenido que cede su sitio
+/// descarta varios a la vez: primero, último y cuántos.
+void test_desalojo_de_retenidos_guarda_el_rango_en_nvs(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ConfigCola c = configSinEspacio(10, 3);
+    c.tamBloqueFs = 1;
+    a.libres = 500;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    guardarN(cola, 1, 10);
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Confirmado, ResultadoEnvio::Rechazado, ResultadoEnvio::Confirmado,
+                ResultadoEnvio::Rechazado, ResultadoEnvio::Rechazado};
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(3, cola.retenidosEnCola());  // seq 2, 4 y 5
+    guardarN(cola, 11, 31);  // el tercer segmento nuevo necesita el sitio del retenido
+    TEST_ASSERT_EQUAL_UINT32(0, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(3, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.descarteDesdeBoot);
+    TEST_ASSERT_EQUAL_UINT32(2, p.guardado.descarteDesdeSeq);
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.descarteBoot);
+    TEST_ASSERT_EQUAL_UINT32(5, p.guardado.descarteSeq);
+    TEST_ASSERT_EQUAL_UINT32(3, p.guardado.descarteLote);
+}
+
+/// Un descarte suelto (tope de retenidos) es un rango de uno.
+void test_descarte_suelto_es_un_rango_de_uno(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    core::ConfigCola c = configSinEspacio(5, 10);
+    c.retenerSinEspacio = false;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    guardarN(cola, 1, 3);
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Confirmado, ResultadoEnvio::Rechazado};
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(2, p.guardado.descarteDesdeSeq);
+    TEST_ASSERT_EQUAL_UINT32(2, p.guardado.descarteSeq);
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.descarteLote);
+}
+
 /// Transmisor que rechaza todo con un motivo distinto por envío.
 class TransmisorMotivos : public core::Transmisor {
 public:
@@ -1645,6 +1691,8 @@ void run_tests_cola(void) {
     RUN_TEST(test_retenidos_pasan_a_cuarentena_cuando_hay_espacio);
     RUN_TEST(test_segmento_retenido_cede_su_sitio_solo_cuando_hace_falta);
     RUN_TEST(test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia);
+    RUN_TEST(test_desalojo_de_retenidos_guarda_el_rango_en_nvs);
+    RUN_TEST(test_descarte_suelto_es_un_rango_de_uno);
     RUN_TEST(test_retenido_conserva_motivo_del_backend_y_hora_publicada);
     RUN_TEST(test_retenido_con_hora_de_captura_la_conserva);
     RUN_TEST(test_retenidos_con_diccionario_lleno_no_se_descartan);

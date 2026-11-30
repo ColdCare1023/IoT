@@ -59,6 +59,13 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   los vuelve a pedir al llenarse) más un bloque. Solo sin ese espacio físico se descarta, con
   evidencia persistente en NVS (clave propia `cuar_desc`, con CRC: total, `boot_id`, `seq_no` y motivo del
   último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`, `ultimo_descartado_*`).
+  Desde el 30/11/2026 también queda el **rango del último lote descartado** (HU-06 esc. 3, opcional de la
+  matriz) en otra clave, `cuar_rango` (20 B, CRC: `boot_id`/`seq_no` del primero y cuántos): un descarte
+  suelto es un lote de uno y un segmento retenido que cede su sitio, varios. Va en el evento
+  (`ultimo_lote_desde_boot_id`, `ultimo_lote_desde_seq_no`, `ultimo_lote_registros`) y en el resumen del
+  comando `cuarentena`. `cuar_desc` conserva sus 24 B para que una imagen previa la siga leyendo
+  (`test_rango_de_descartes_en_clave_propia`, `test_desalojo_de_retenidos_guarda_el_rango_en_nvs`,
+  `test_descarte_suelto_es_un_rango_de_uno`).
   La clave `perdidas` sigue siendo PER1 de 44 B, sin cambios: el firmware admite rollback OTA y la
   imagen previa la lee con un búfer de 44 B (`core::PerdidasEnClaves`).
   Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el detalle del backend (el
@@ -98,7 +105,7 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   - **La cadena de frío sigue teniendo prioridad.** Un segmento retenido no le quita capacidad a la cola:
     si una lectura nueva necesita su sitio (posición de segmento o bloques libres), se borra el retenido
     más antiguo y sus registros se cuentan como descartados en NVS (`cuar_desc`, con la identidad del
-    último), igual que antes. La prueba con un almacén por bloques de 4 KB lo confirma: tras rechazar
+    último, y `cuar_rango`, con el primero y cuántos), igual que antes. La prueba con un almacén por bloques de 4 KB lo confirma: tras rechazar
     30 000 lecturas, la cola vuelve a guardar 30 000 sin pérdidas.
   - **Vuelta a la cuarentena.** En cada ciclo de drenaje, si vuelve a haber sitio, los retenidos pasan a
     la cuarentena con su motivo del backend y su hora, como cualquier rechazo, y el segmento se libera (`ColaLecturas::migrarRetenidos`).

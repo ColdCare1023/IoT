@@ -104,6 +104,11 @@ struct EstadoPerdidas {
     uint32_t cuarentenaDescartados = 0;
     uint32_t descarteBoot = 0, descarteSeq = 0;
     uint8_t descarteMotivo = 0;  ///< MotivoCuarentena
+    /// HU-06 esc. 3: rango del último lote descartado (desde = primero; hasta
+    /// = descarteBoot/descarteSeq) y cuántos registros tenía. Un descarte
+    /// suelto es un lote de uno; un segmento retenido que cede su sitio, varios.
+    uint32_t descarteDesdeBoot = 0, descarteDesdeSeq = 0;
+    uint32_t descarteLote = 0;
 };
 
 /// Persistencia del contador de pérdidas. Va FUERA de LittleFS (NVS en el

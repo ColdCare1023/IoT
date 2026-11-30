@@ -62,6 +62,23 @@ bool decodificarDescartesCuarentenaNVS(const uint8_t* b, size_t n, EstadoPerdida
     return true;
 }
 
+void codificarRangoDescartesNVS(const EstadoPerdidas& e, uint8_t b[TAM_NVS_RANGO_DESCARTES]) {
+    b[0] = 'C'; b[1] = 'Q'; b[2] = 'R'; b[3] = '1';
+    ponerU32(&b[4], e.descarteDesdeBoot);
+    ponerU32(&b[8], e.descarteDesdeSeq);
+    ponerU32(&b[12], e.descarteLote);
+    ponerU32(&b[16], crc32(b, 16));
+}
+
+bool decodificarRangoDescartesNVS(const uint8_t* b, size_t n, EstadoPerdidas& e) {
+    if (n != TAM_NVS_RANGO_DESCARTES || b[0] != 'C' || b[1] != 'Q' || b[2] != 'R' || b[3] != '1') return false;
+    if (crc32(b, 16) != leerU32(&b[16])) return false;
+    e.descarteDesdeBoot = leerU32(&b[4]);
+    e.descarteDesdeSeq = leerU32(&b[8]);
+    e.descarteLote = leerU32(&b[12]);
+    return true;
+}
+
 bool PerdidasEnClaves::cargar(EstadoPerdidas& estado) {
     EstadoPerdidas e;
     uint8_t b[TAM_NVS_PERDIDAS];
@@ -73,6 +90,11 @@ bool PerdidasEnClaves::cargar(EstadoPerdidas& estado) {
     const size_t m = _claves.leer(CLAVE_NVS_DESCARTES_CUARENTENA, d, sizeof(d));
     _hayDescartes = decodificarDescartesCuarentenaNVS(d, m, e);
     if (_hayDescartes) std::memcpy(_descartes, d, sizeof(_descartes));
+
+    uint8_t g[TAM_NVS_RANGO_DESCARTES];
+    const size_t k = _claves.leer(CLAVE_NVS_RANGO_DESCARTES, g, sizeof(g));
+    _hayRango = decodificarRangoDescartesNVS(g, k, e);
+    if (_hayRango) std::memcpy(_rango, g, sizeof(_rango));
 
     if (!_hayPer1 && !_hayDescartes) return false;
     estado = e;
@@ -101,6 +123,18 @@ bool PerdidasEnClaves::guardar(const EstadoPerdidas& estado) {
         if (escrito) {
             std::memcpy(_descartes, d, sizeof(d));
             _hayDescartes = true;
+        }
+        ok = ok && escrito;
+    }
+    uint8_t g[TAM_NVS_RANGO_DESCARTES];
+    codificarRangoDescartesNVS(estado, g);
+    const bool sinRango = !_hayRango && estado.descarteLote == 0 && estado.descarteDesdeBoot == 0 &&
+                          estado.descarteDesdeSeq == 0;
+    if (!sinRango && (!_hayRango || std::memcmp(g, _rango, sizeof(g)) != 0)) {
+        const bool escrito = _claves.escribir(CLAVE_NVS_RANGO_DESCARTES, g, sizeof(g));
+        if (escrito) {
+            std::memcpy(_rango, g, sizeof(g));
+            _hayRango = true;
         }
         ok = ok && escrito;
     }

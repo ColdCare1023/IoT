@@ -16,6 +16,8 @@ namespace core {
  *               (boot, seq, época), hasta (boot, seq, época), CRC32 de 0..39.
  *   "cuar_desc" (24 B) descartes de cuarentena sin espacio: 'C''Q''D''1',
  *               total, boot_id y seq_no del último, motivo, CRC32 de 0..19.
+ *   "cuar_rango" (20 B) rango del último lote descartado: 'C''Q''R''1',
+ *               boot_id y seq_no del primero, cuántos, CRC32 de 0..15.
  *
  * Claves separadas a propósito: el firmware admite rollback OTA y el previo
  * lee "perdidas" con un búfer de 44 B; Preferences::getBytes devuelve 0 si el
@@ -28,6 +30,8 @@ static const char* const CLAVE_NVS_PERDIDAS = "perdidas";
 static const char* const CLAVE_NVS_DESCARTES_CUARENTENA = "cuar_desc";
 static const size_t TAM_NVS_PERDIDAS = 44;
 static const size_t TAM_NVS_DESCARTES_CUARENTENA = 24;
+static const char* const CLAVE_NVS_RANGO_DESCARTES = "cuar_rango";
+static const size_t TAM_NVS_RANGO_DESCARTES = 20;
 
 /// Blobs pequeños con nombre (NVS en el nodo).
 class AlmacenClaves {
@@ -45,12 +49,16 @@ void codificarDescartesCuarentenaNVS(const EstadoPerdidas& e, uint8_t salida[TAM
 /// Solo rellena los campos de descartes de cuarentena.
 bool decodificarDescartesCuarentenaNVS(const uint8_t* datos, size_t longitud, EstadoPerdidas& e);
 
-/// `PersistenciaPerdidas` sobre las dos claves. Solo reescribe la que cambió
+void codificarRangoDescartesNVS(const EstadoPerdidas& e, uint8_t salida[TAM_NVS_RANGO_DESCARTES]);
+/// Solo rellena el rango del último lote descartado.
+bool decodificarRangoDescartesNVS(const uint8_t* datos, size_t longitud, EstadoPerdidas& e);
+
+/// `PersistenciaPerdidas` sobre las tres claves. Solo reescribe la que cambió
 /// (NVS se desgasta y `guardar` se llama en cada pérdida).
 class PerdidasEnClaves : public PersistenciaPerdidas {
 public:
     explicit PerdidasEnClaves(AlmacenClaves& claves) : _claves(claves) {}
-    /// true si se leyó al menos una de las dos claves íntegra.
+    /// true si se leyó íntegra la clave de pérdidas o la de descartes.
     bool cargar(EstadoPerdidas& estado) override;
     bool guardar(const EstadoPerdidas& estado) override;
 
@@ -59,6 +67,8 @@ private:
     bool _hayPer1 = false, _hayDescartes = false;
     uint8_t _per1[TAM_NVS_PERDIDAS] = {0};
     uint8_t _descartes[TAM_NVS_DESCARTES_CUARENTENA] = {0};
+    bool _hayRango = false;
+    uint8_t _rango[TAM_NVS_RANGO_DESCARTES] = {0};
 };
 
 }  // namespace core
