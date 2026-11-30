@@ -98,9 +98,39 @@ Para retirar del servicio una versión vulnerable, subir `CONFIG_BOOTLOADER_APP_
 El eFuse se actualiza recién cuando la imagen nueva se **confirma** (`esp_ota_mark_app_valid_cancel_rollback`):
 durante el arranque a prueba la anterior sigue siendo arrancable y una reversión vuelve a ella.
 
+## Endpoint MQTT del nodo desplegado (HU-14 esc. 1)
+
+Cómo queda configurado el endpoint, sin secretos (ni token, ni clave Wi-Fi, ni la dirección del broker,
+que la Memoria también oculta en la Figura 54):
+
+| Parte | Dónde se fija | Valor |
+|---|---|---|
+| Esquema | Código: solo `WiFiClientSecure` (TLS), sin `setInsecure()` ni vuelta a texto plano | MQTT sobre TLS |
+| Puerto | Compilación: `MQTT_PORT` fijo; definirlo por build flag es un `#error` y un `static_assert` impide otro valor (ADR-10) | 8883 en todos los entornos |
+| Host | NVS del nodo, clave `mqtt_host`, por consola (`nvs set mqtt_host <host>`) al aprovisionar | El nombre de host del despliegue `coldcare-prod` que muestra la consola de EMQX Cloud (información de conexión). Solo se acepta un nombre de host: con `mqtt://`, `:1883` o una ruta se rechaza (`test_host_mqtt_solo_nombre_sin_esquema_ni_puerto`) |
+| CA | `produccion`: embebida en la imagen firmada (`data/certs/root_ca.pem` al compilar). Desarrollo: LittleFS | Raíz de la CA del despliegue (pública) |
+| Credencial | NVS (`mqtt_token`, cifrado con NVS Encryption en `produccion`) | No se documenta |
+
+Según la Memoria (p. 299, captura del 22/11/2026), `coldcare-prod` es un despliegue Serverless de EMQX Cloud
+en AWS (Norteamérica) que acepta MQTT sobre TLS en el 8883 y WebSocket sobre TLS en el 8084; el nodo solo usa
+el 8883. Para comprobar el endpoint de un nodo sin exponer secretos: `estado` por consola (`mqtt=OK`, `ca=1`)
+y, con `LOG_NIVEL_INFO` activo, la línea `[MQTT] Conectando a <host>:8883`; el host no es un secreto, pero no se versiona.
+
+**CI.** El job `firmware-edge` compila también `pio run -e produccion` con una **CA de prueba** generada
+en el propio job (`openssl req -x509`, válida un día, clave borrada en el acto). Así se comprueba que
+el entorno de producción sigue compilando sin poner ningún secreto ni la CA real en el repositorio. Ese
+binario no se publica: no sirve para ningún broker. El paso crea antes el entorno Python de la compilación
+híbrida (`penv`) con `pioarduino==6.2.0`: la `pioarduino` 6.2.0.post1, la que se instala por defecto, rechaza
+la plataforma fijada («depends on PlatformIO Core >=6.2.0»). Comprobado en local el 30/11/2026: con una CA de
+prueba, `produccion` compila y enlaza (RAM 16,7 %, flash 91,1 % de la partición de aplicación).
+
+**Pendiente (no se cierra desde el repositorio):** registrar en la evidencia de HU-14 que el nodo
+desplegado tiene `mqtt_host` apuntando a `coldcare-prod` y conecta por 8883. Requiere el nodo de campo
+o la consola de EMQX.
+
 ## Estado de verificación en este repositorio
 
-- `esp32dev` y `demo`: compilan y pasan las pruebas nativas en CI.
-- `produccion`: compila (ver ADR-13 en `docs/decisiones_tecnicas.md`). **No se ha ejecutado en
-  hardware**: el primer ensayo debe hacerse en una placa de laboratorio, sabiendo que queda
+- `esp32dev`, `demo` y `sin_mc38`: compilan y pasan las pruebas nativas en CI.
+- `produccion`: compila, también en CI con una CA de prueba generada en el job (HU-14 esc. 1; ver
+  ADR-13 en `docs/decisiones_tecnicas.md`). **No se ha ejecutado en hardware**: el primer ensayo debe hacerse en una placa de laboratorio, sabiendo que queda
   bloqueada para siempre en ese modo.

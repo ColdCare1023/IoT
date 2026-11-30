@@ -39,7 +39,11 @@ compila para el ESP32 y pasa sus pruebas nativas.
 | HU-48 | Evento `estado_nodo` (pendientes y su rango `pendientes_desde`/`pendientes_hasta`, pérdidas, RSSI, episodio de reconexión) | `core/EstadoNodo`, `core/ColaLecturas`, `main.cpp` |
 
 Decisiones y desviaciones documentadas (MQTT 3.1.1 en vez de 5.0, registros binarios, cuarentena…):
-[`docs/decisiones_tecnicas.md`](docs/decisiones_tecnicas.md).
+[`docs/decisiones_tecnicas.md`](docs/decisiones_tecnicas.md). Las decisiones provisionales del 30/11/2026,
+pendientes de ratificar con el asesor, son: retener en su segmento lo que no cabe en la cuarentena (ADR-02),
+el volcado del superbloque antes de formatear (ADR-01), la redacción de la política de saturación y el conteo
+del modo banco (ADR-03). El endpoint MQTT, documentado sin secretos, está en
+[`docs/seguridad_produccion.md`](docs/seguridad_produccion.md).
 
 ## Uso
 
@@ -111,4 +115,6 @@ Otros comandos: `estado`, `rssi` (protocolo C-5), `ayuda`.
 | `MC38_INSTALADO` | `1` | `0` sin sensor de puerta (entorno `sin_mc38`, compilado en el CI) |
 | `TLS_ESPERA_HORA_TOPE_MS` | `300000` | HU-09: tope de espera de SNTP antes de avisar y reintentarlo (mínimo 60000; menos no compila); sin hora el nodo no conecta |
 | `BUFFER_MAX_SEGMENTOS` | `300` | Reducir solo para pruebas de saturación |
+| `BUFFER_RETENER_SIN_ESPACIO` | `1` | HU-07 esc. 1 (ADR-02). *Decisión provisional, pendiente de ratificar con el asesor*: sin sitio en la cuarentena, el registro se retiene en su segmento en vez de borrarse; `0` vuelve a descartarlo con evidencia en NVS |
+| `BUFFER_FORMATEAR_SI_NO_MONTA` | `1` | HU-06 esc. 2. *Decisión provisional, pendiente de ratificar con el asesor*: formatear si LittleFS no monta, después de guardar en NVS la evidencia y un volcado del superbloque (comando `volcado`); `0` no formatea |
 | `LOG_NIVEL_INFO` | `1` | `0` silencia `LOG_I` (`[CAP]` y `[BOOT]` se mantienen) |
