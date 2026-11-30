@@ -7,6 +7,7 @@
 
 #include "../core/ColaLecturas.h"
 #include "../core/MontajeBuffer.h"
+#include "../core/PerdidasPersistentes.h"
 #include "../core/SelloEnvio.h"
 
 /**
@@ -102,10 +103,10 @@ private:
         bool guardar(const core::EvidenciaMontaje& e) override;
     };
 
-    class PerdidasNVS : public core::PersistenciaPerdidas {
+    class ClavesNVS : public core::AlmacenClaves {
     public:
-        bool cargar(core::EstadoPerdidas& estado) override;
-        bool guardar(const core::EstadoPerdidas& estado) override;
+        size_t leer(const char* clave, uint8_t* datos, size_t maximo) override;
+        bool escribir(const char* clave, const uint8_t* datos, size_t longitud) override;
     };
 
     class CerrojoFreeRTOS : public core::Cerrojo {
@@ -132,7 +133,8 @@ private:
     SemaphoreHandle_t _mutex;
     CerrojoFreeRTOS _cerrojo;
     AlmacenLittleFS _almacen;
-    PerdidasNVS _perdidas;
+    ClavesNVS _clavesNvs;
+    core::PerdidasEnClaves _perdidas;  ///< "perdidas" PER1 + "cuar_desc" (rollback OTA)
     SelloLittleFS _sello;
     core::ColaLecturas _cola;
     core::InformeMontajeFS _informeFS;

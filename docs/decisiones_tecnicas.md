@@ -40,8 +40,10 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   al desborde, **sin tope de entradas**: se admite mientras los bytes libres reales de LittleFS
   superen la reserva de 16 KB más los bloques que la cola necesita todavía para su capacidad nominal
   (`ColaLecturas::bytesComprometidosCola`) más un bloque. Solo sin ese espacio físico se descarta, con
-  evidencia persistente en NVS (`perdidas` PER2: total, `boot_id`, `seq_no` y motivo del
+  evidencia persistente en NVS (clave propia `cuar_desc`, con CRC: total, `boot_id`, `seq_no` y motivo del
   último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`, `ultimo_descartado_*`).
+  La clave `perdidas` sigue siendo PER1 de 44 B, sin cambios: el firmware admite rollback OTA y la
+  imagen previa la lee con un búfer de 44 B (`core::PerdidasEnClaves`).
   Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el detalle del backend (el
   `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del validador local. El comando de
   consola `cuarentena` la exporta, una línea JSON por entrada, incluida la v1 (`/tt/cuarentena.bin`,

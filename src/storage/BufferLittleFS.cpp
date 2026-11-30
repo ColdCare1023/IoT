@@ -156,57 +156,20 @@ static uint32_t leerU32(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-// PER2 (60 B) = PER1 (44 B) + descartes de cuarentena (HU-07 esc. 1). Un
-// PER1 de un firmware previo se sigue leyendo, con los descartes en cero.
-bool BufferLittleFS::PerdidasNVS::cargar(core::EstadoPerdidas& e) {
-    uint8_t b[60];
+// Formato y política de las dos claves (PER1 intacta + `cuar_desc`, por el
+// rollback OTA): core::PerdidasEnClaves. Aquí solo el acceso a NVS.
+size_t BufferLittleFS::ClavesNVS::leer(const char* clave, uint8_t* datos, size_t maximo) {
     Preferences nvs;
-    if (!nvs.begin(NVS_NAMESPACE, true)) return false;
-    const size_t n = nvs.getBytes("perdidas", b, sizeof(b));
+    if (!nvs.begin(NVS_NAMESPACE, true)) return 0;
+    const size_t n = nvs.isKey(clave) ? nvs.getBytes(clave, datos, maximo) : 0;
     nvs.end();
-    if (n < 44 || b[0] != 'P' || b[1] != 'E' || b[2] != 'R') return false;
-    const bool v2 = n == 60 && b[3] == '2' && core::crc32(b, 56) == leerU32(&b[56]);
-    const bool v1 = n == 44 && b[3] == '1' && core::crc32(b, 40) == leerU32(&b[40]);
-    if (!v1 && !v2) return false;
-    e = core::EstadoPerdidas();
-    if (v2) {
-        e.cuarentenaDescartados = leerU32(&b[40]);
-        e.descarteBoot = leerU32(&b[44]);
-        e.descarteSeq = leerU32(&b[48]);
-        e.descarteMotivo = (uint8_t)leerU32(&b[52]);
-    }
-    e.total = leerU32(&b[4]);
-    e.episodio = leerU32(&b[8]);
-    e.episodioAbierto = leerU32(&b[12]) != 0;
-    e.desdeBoot = leerU32(&b[16]);
-    e.desdeSeq = leerU32(&b[20]);
-    e.desdeEpoch = leerU32(&b[24]);
-    e.hastaBoot = leerU32(&b[28]);
-    e.hastaSeq = leerU32(&b[32]);
-    e.hastaEpoch = leerU32(&b[36]);
-    return true;
+    return n;
 }
 
-bool BufferLittleFS::PerdidasNVS::guardar(const core::EstadoPerdidas& e) {
-    uint8_t b[60];
-    b[0] = 'P'; b[1] = 'E'; b[2] = 'R'; b[3] = '2';
-    ponerU32(&b[4], e.total);
-    ponerU32(&b[8], e.episodio);
-    ponerU32(&b[12], e.episodioAbierto ? 1u : 0u);
-    ponerU32(&b[16], e.desdeBoot);
-    ponerU32(&b[20], e.desdeSeq);
-    ponerU32(&b[24], e.desdeEpoch);
-    ponerU32(&b[28], e.hastaBoot);
-    ponerU32(&b[32], e.hastaSeq);
-    ponerU32(&b[36], e.hastaEpoch);
-    ponerU32(&b[40], e.cuarentenaDescartados);
-    ponerU32(&b[44], e.descarteBoot);
-    ponerU32(&b[48], e.descarteSeq);
-    ponerU32(&b[52], e.descarteMotivo);
-    ponerU32(&b[56], core::crc32(b, 56));
+bool BufferLittleFS::ClavesNVS::escribir(const char* clave, const uint8_t* datos, size_t longitud) {
     Preferences nvs;
     if (!nvs.begin(NVS_NAMESPACE, false)) return false;
-    const bool ok = nvs.putBytes("perdidas", b, sizeof(b)) == sizeof(b);
+    const bool ok = nvs.putBytes(clave, datos, longitud) == longitud;
     nvs.end();
     return ok;
 }
@@ -236,6 +199,7 @@ bool BufferLittleFS::SelloLittleFS::guardar(const uint8_t datos[core::TAM_SELLO_
 BufferLittleFS::BufferLittleFS()
     : _mutex(xSemaphoreCreateRecursiveMutex()),
       _cerrojo(_mutex),
+      _perdidas(_clavesNvs),
       _sello(_mutex, _almacen),
       _cola(_almacen, _perdidas, configCola()) {}
 
