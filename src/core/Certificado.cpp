@@ -68,4 +68,32 @@ bool vigenciaRechaza(VigenciaCertificado vigencia) {
            vigencia == VigenciaCertificado::FechaInvalida;
 }
 
+EnvioCredenciales decidirEnvioCredenciales(VigenciaCertificado vigencia) {
+    if (vigencia == VigenciaCertificado::Vigente) return EnvioCredenciales::Enviar;
+    if (vigencia == VigenciaCertificado::SinHora) return EnvioCredenciales::EsperarHora;
+    return EnvioCredenciales::Rechazar;  // cualquier otro valor: fallo cerrado
+}
+
+bool horaPermiteEvaluarVigencia(uint32_t epochAhora) { return epochAhora >= EPOCH_MINIMA_VALIDA; }
+
+bool EsperaHoraCertificado::registrarSinHora(uint32_t ahoraMs) {
+    if (!_esperando) {
+        _esperando = true;
+        _topeSuperado = false;
+        _inicioMs = ahoraMs;
+    }
+    const bool toca = _topeSuperado ? (uint32_t)(ahoraMs - _ultimoAvisoMs) >= _topeMs
+                                    : (uint32_t)(ahoraMs - _inicioMs) >= _topeMs;
+    if (!toca) return false;
+    _topeSuperado = true;
+    _ultimoAvisoMs = ahoraMs;
+    _avisos++;
+    return true;
+}
+
+void EsperaHoraCertificado::registrarHora() {
+    _esperando = false;
+    _topeSuperado = false;
+}
+
 }  // namespace core

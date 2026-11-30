@@ -55,6 +55,16 @@ void arrancarSNTP() {
     LOG_I("Reloj", "SNTP en marcha (%s, %s, %s).", NTP_SERVIDOR_1, NTP_SERVIDOR_2, NTP_SERVIDOR_3);
 }
 
+void reintentarSNTP() {
+    if (!_sntpArrancado) {
+        arrancarSNTP();
+        return;
+    }
+    // Asíncrono (tcpip_callback): no bloquea la tarea de red ni el watchdog.
+    const bool ok = esp_sntp_restart();
+    LOG_I("Reloj", "SNTP reiniciado para pedir la hora de nuevo (%s).", ok ? "ok" : "no estaba activo");
+}
+
 core::BaseTiempo baseTiempo() {
     portENTER_CRITICAL(&_mux);
     const core::BaseTiempo copia = _base;

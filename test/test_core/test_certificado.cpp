@@ -103,6 +103,81 @@ void test_la_cadena_toma_la_peor_vigencia(void) {
     TEST_ASSERT_TRUE(core::peorVigencia(V::Vencido, V::FechaInvalida) == V::FechaInvalida);
 }
 
+// HU-09 esc. 2 (brecha del 29/11/2026): sin hora SNTP la vigencia es SinHora y
+// el CONNECT, que lleva el token, salía igual. Con un certificado vencido y sin
+// SNTP se transmitían credenciales hasta que llegaba la hora.
+void test_hu09_esc2_sin_hora_el_connect_con_token_no_sale(void) {
+    using core::EnvioCredenciales;
+    // Certificado vencido el 2025-01-01 y nodo sin SNTP (cuenta desde 1970).
+    const VigenciaCertificado v = core::evaluarVigencia(fecha(2024, 1, 1), fecha(2025, 1, 1), 0);
+    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(v) == EnvioCredenciales::EsperarHora);
+    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(VigenciaCertificado::Vigente) == EnvioCredenciales::Enviar);
+    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(VigenciaCertificado::Vencido) == EnvioCredenciales::Rechazar);
+    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(VigenciaCertificado::AunNoValido) == EnvioCredenciales::Rechazar);
+    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(VigenciaCertificado::FechaInvalida) ==
+                     EnvioCredenciales::Rechazar);
+}
+
+void test_hu09_esc2_sin_hora_ni_siquiera_se_abre_tls(void) {
+    // Antes del handshake: sin época válida no hay con qué evaluar la vigencia.
+    TEST_ASSERT_FALSE(core::horaPermiteEvaluarVigencia(0));
+    TEST_ASSERT_FALSE(core::horaPermiteEvaluarVigencia(core::EPOCH_MINIMA_VALIDA - 1));
+    TEST_ASSERT_TRUE(core::horaPermiteEvaluarVigencia(core::EPOCH_MINIMA_VALIDA));
+    TEST_ASSERT_TRUE(core::horaPermiteEvaluarVigencia(EPOCH_28_11_2026));
+}
+
+void test_hu09_esc2_espera_de_hora_avisa_al_cruzar_el_tope(void) {
+    core::EsperaHoraCertificado espera(300000);  // tope de 5 min
+    TEST_ASSERT_FALSE(espera.esperando());
+    TEST_ASSERT_FALSE(espera.registrarSinHora(1000));  // empieza la espera
+    TEST_ASSERT_TRUE(espera.esperando());
+    TEST_ASSERT_FALSE(espera.topeSuperado());
+    TEST_ASSERT_FALSE(espera.registrarSinHora(1000 + 299999));
+    TEST_ASSERT_EQUAL_UINT32(299999, espera.esperaMs(1000 + 299999));
+    // Cruzar el tope avisa UNA vez; el CONNECT sigue sin salir (no hay excepción).
+    TEST_ASSERT_TRUE(espera.registrarSinHora(1000 + 300000));
+    TEST_ASSERT_TRUE(espera.topeSuperado());
+    TEST_ASSERT_FALSE(espera.registrarSinHora(1000 + 300500));
+    TEST_ASSERT_EQUAL_UINT32(1, espera.avisos());
+    // Sigue sin hora: se repite el aviso (y el reintento de SNTP) cada tope.
+    TEST_ASSERT_FALSE(espera.registrarSinHora(1000 + 599999));
+    TEST_ASSERT_TRUE(espera.registrarSinHora(1000 + 600000));
+    TEST_ASSERT_EQUAL_UINT32(2, espera.avisos());
+}
+
+void test_hu09_esc2_espera_de_hora_termina_con_sntp(void) {
+    core::EsperaHoraCertificado espera(60000);
+    espera.registrarSinHora(0);
+    TEST_ASSERT_TRUE(espera.registrarSinHora(60000));
+    espera.registrarHora();
+    TEST_ASSERT_FALSE(espera.esperando());
+    TEST_ASSERT_FALSE(espera.topeSuperado());
+    TEST_ASSERT_EQUAL_UINT32(0, espera.esperaMs(70000));
+    // Una espera nueva cuenta desde cero (el total de avisos se conserva).
+    TEST_ASSERT_FALSE(espera.registrarSinHora(70000));
+    TEST_ASSERT_FALSE(espera.registrarSinHora(129999));
+    TEST_ASSERT_TRUE(espera.registrarSinHora(130000));
+    TEST_ASSERT_EQUAL_UINT32(2, espera.avisos());
+}
+
+void test_hu09_esc2_espera_de_hora_sobrevive_al_desbordamiento_de_millis(void) {
+    core::EsperaHoraCertificado espera(10000);
+    const uint32_t inicio = 0xFFFFF000u;  // ~4 s antes del desbordamiento
+    TEST_ASSERT_FALSE(espera.registrarSinHora(inicio));
+    TEST_ASSERT_FALSE(espera.registrarSinHora(inicio + 9999u));  // ya desbordó
+    TEST_ASSERT_TRUE(espera.registrarSinHora(inicio + 10000u));
+    TEST_ASSERT_EQUAL_UINT32(10000, espera.esperaMs(inicio + 10000u));
+}
+
+void test_hu09_esc2_tope_de_espera_nulo_no_desactiva_la_espera(void) {
+    // Un tope 0 (mal configurado) no abre una excepción: solo avisa en cada intento.
+    core::EsperaHoraCertificado espera(0);
+    TEST_ASSERT_TRUE(espera.registrarSinHora(5));
+    TEST_ASSERT_TRUE(espera.esperando());
+    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(VigenciaCertificado::SinHora) ==
+                     core::EnvioCredenciales::EsperarHora);
+}
+
 void run_tests_certificado(void) {
     RUN_TEST(test_epoch_de_fechas_conocidas);
     RUN_TEST(test_fechas_fuera_de_rango_son_invalidas);
@@ -113,4 +188,10 @@ void run_tests_certificado(void) {
     RUN_TEST(test_sin_hora_sntp_no_decide);
     RUN_TEST(test_fecha_corrupta_se_rechaza_aun_sin_hora);
     RUN_TEST(test_la_cadena_toma_la_peor_vigencia);
+    RUN_TEST(test_hu09_esc2_sin_hora_el_connect_con_token_no_sale);
+    RUN_TEST(test_hu09_esc2_sin_hora_ni_siquiera_se_abre_tls);
+    RUN_TEST(test_hu09_esc2_espera_de_hora_avisa_al_cruzar_el_tope);
+    RUN_TEST(test_hu09_esc2_espera_de_hora_termina_con_sntp);
+    RUN_TEST(test_hu09_esc2_espera_de_hora_sobrevive_al_desbordamiento_de_millis);
+    RUN_TEST(test_hu09_esc2_tope_de_espera_nulo_no_desactiva_la_espera);
 }

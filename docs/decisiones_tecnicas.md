@@ -135,8 +135,30 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   lo comprueba aparte (`core::evaluarVigencia`, pruebas nativas): tras el handshake y ANTES del CONNECT
   (que lleva el token) revisa `notBefore`/`notAfter` de toda la cadena enviada por el broker con la hora
   SNTP. Vencido, aún no válido o fecha corrupta → se cierra el socket sin enviar credenciales y cuenta
-  como intento fallido (backoff). Sin hora todavía, la sesión se abre con CA y nombre validados y la
-  vigencia se revisa en cuanto llega SNTP; si no es vigente, se corta (el broker publica el LWT).
+  como intento fallido (backoff).
+- **Sin hora SNTP (corregido el 29/11/2026).** Antes, sin hora la sesión se abría con CA y nombre validados
+  y la vigencia se revisaba al llegar SNTP: con un certificado vencido el token ya había salido, lo que
+  incumple «la conexión se rechaza». Ahora solo una cadena `Vigente` autoriza el CONNECT
+  (`core::decidirEnvioCredenciales`). Sin hora el nodo no intenta ni el TLS (`horaPermiteEvaluarVigencia`),
+  no cuenta un fallo del broker y vuelve a mirar en cada vuelta de la tarea de red (que alimenta el
+  watchdog); la tarea de captura no depende de la red y las lecturas se acumulan en LittleFS. SNTP reintenta
+  por su cuenta (lwIP).
+- **Tope de la espera (`TLS_ESPERA_HORA_TOPE_MS`, 5 min por defecto, `build_flags`).** Al cruzarlo, y luego
+  cada tope, el nodo lo registra en el log y fuerza otra consulta SNTP (`esp_sntp_restart`,
+  `core::EsperaHoraCertificado`). Tras el tope el nodo **sigue sin conectar**: no hay excepción, porque
+  conectar sin poder comprobar la vigencia es justo lo que prohíbe el criterio. El costo es que un local sin
+  acceso a NTP no transmite: las lecturas esperan en LittleFS (~83 h a 10 s) y el backend ve el LWT o la
+  ausencia de datos. La consola `estado` muestra `espera_hora_connect`.
+- **`CONFIG_MBEDTLS_HAVE_TIME_DATE`: no se habilita por ahora.** Los entornos `esp32dev` y `demo` enlazan las
+  librerías precompiladas de Arduino-ESP32 3.3.12 (su `sdkconfig` trae `# CONFIG_MBEDTLS_HAVE_TIME_DATE is
+  not set`); cambiarlo exige `custom_sdkconfig`, es decir, la compilación híbrida de pioarduino, que
+  descarga ESP-IDF y recompila el framework. `produccion` ya la usa y técnicamente admite la opción en
+  `seguridad_produccion.sdkconfig`, pero (1) no se ha compilado ni ensayado con ella; (2) mbedTLS usaría la
+  hora del sistema, que SNTP fija aunque `core::evaluarSincronizacion` (IOT-007) haya descartado el salto,
+  mientras que la comprobación propia usa la base filtrada; y (3) sin hora rechazaría todo handshake
+  (también el HTTPS de la OTA), que es igual de seguro que la espera actual. Queda como refuerzo opcional
+  de `produccion`, pendiente de compilarlo y ensayarlo en banco; la comprobación de `core::evaluarVigencia`
+  sigue siendo el control en todos los entornos.
 - **Riesgo aceptado.** SNTP no está autenticado: una hora falsa en la primera sincronización del arranque
   puede hacer parecer vencido un certificado vigente. El efecto es que el nodo no conecta (las lecturas
   siguen en LittleFS), no que acepte un broker ajeno: la CA y el nombre se validan sin depender del reloj.

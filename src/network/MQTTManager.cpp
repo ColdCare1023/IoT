@@ -90,6 +90,20 @@ bool MQTTManager::conectar() {
     if (_mqtt.connected()) return true;
     if (!_caCargada || !_aprovisionado) return false;  // fallo cerrado
 
+    // HU-09 esc. 2: sin hora SNTP no se puede comprobar la vigencia del
+    // certificado del broker y el CONNECT lleva el token: no se intenta, ni
+    // siquiera el TLS. No cuenta como fallo del broker; la captura sigue
+    // guardando en LittleFS y se vuelve a mirar en la próxima vuelta.
+    if (!core::horaPermiteEvaluarVigencia(epochAhora())) {
+        _retenerSinHora();
+        return false;
+    }
+    if (_esperaHora.esperando()) {
+        LOG_I("MQTT", "Hora SNTP disponible tras %lu s de espera: se conecta (HU-09).",
+              (unsigned long)(_esperaHora.esperaMs(millis()) / 1000));
+        _esperaHora.registrarHora();
+    }
+
     // Enfriamiento mínimo entre intentos: el handshake TLS es caro (RAM y
     // tiempo) y un broker que rechaza credenciales no cambia de opinión en 1 s.
     const uint32_t ahora = millis();
@@ -109,7 +123,15 @@ bool MQTTManager::conectar() {
     }
     alimentarWatchdog();
     const core::VigenciaCertificado vigencia = _vigenciaBroker();
-    if (core::vigenciaRechaza(vigencia)) {
+    const core::EnvioCredenciales envio = core::decidirEnvioCredenciales(vigencia);
+    if (envio == core::EnvioCredenciales::EsperarHora) {
+        // No debería ocurrir (la hora se comprobó arriba), pero si la vigencia
+        // no se pudo decidir el token tampoco sale.
+        _tls.stop();
+        _retenerSinHora();
+        return false;
+    }
+    if (envio == core::EnvioCredenciales::Rechazar) {
         _tls.stop();
         _reintento.registrarFallo();
         _fallosTotales++;
@@ -117,8 +139,6 @@ bool MQTTManager::conectar() {
               core::nombreVigencia(vigencia));
         return false;
     }
-    _vigenciaPendiente = vigencia == core::VigenciaCertificado::SinHora;
-    if (_vigenciaPendiente) LOG_I("MQTT", "Sin hora SNTP: la vigencia del certificado se comprueba al llegar.");
     if (!_mqtt.connect(_deviceId.c_str(), _deviceId.c_str(), _token.c_str(), /*skip=*/true)) {
         const int rc = (int)_mqtt.returnCode();
         _reintento.registrarFallo();
@@ -151,17 +171,20 @@ bool MQTTManager::conectar() {
 
 bool MQTTManager::conectado() { return _mqtt.connected(); }
 
-void MQTTManager::loop() {
-    _mqtt.loop();
-    // HU-09 esc. 2: la sesión abierta sin hora se revisa en cuanto llega SNTP.
-    // Un certificado vencido corta el socket (el broker publica el LWT) y el
-    // próximo conectar() ya lo rechaza antes del CONNECT.
-    if (!_vigenciaPendiente || epochAhora() == 0 || !_mqtt.connected()) return;
-    _vigenciaPendiente = false;
-    const core::VigenciaCertificado vigencia = _vigenciaBroker();
-    if (!core::vigenciaRechaza(vigencia)) return;
-    LOG_E("MQTT", "Certificado del broker %s: sesion cerrada (HU-09).", core::nombreVigencia(vigencia));
-    _tls.stop();
+void MQTTManager::loop() { _mqtt.loop(); }
+
+void MQTTManager::_retenerSinHora() {
+    const uint32_t ahora = millis();
+    if (!_esperaHora.esperando()) {
+        LOG_I("MQTT", "Sin hora SNTP: no se puede comprobar el certificado del broker; el CONNECT (con el "
+                      "token) espera a que llegue (HU-09). Las lecturas siguen en LittleFS.");
+    }
+    if (!_esperaHora.registrarSinHora(ahora)) return;
+    // Tope superado: se deja constancia y se pide la hora otra vez. El nodo
+    // sigue sin conectar; no hay excepción (ADR-12).
+    LOG_E("MQTT", "Sigue sin hora SNTP tras %lu s (tope %lu s): el nodo NO conecta; se reintenta SNTP (HU-09).",
+          (unsigned long)(_esperaHora.esperaMs(ahora) / 1000), (unsigned long)(_esperaHora.topeMs() / 1000));
+    reintentarSNTP();
 }
 
 core::VigenciaCertificado MQTTManager::_vigenciaBroker() {

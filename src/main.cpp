@@ -417,8 +417,10 @@ static void imprimirEstado() {
                   (unsigned long)sht31.recuperaciones());
     Serial.printf("flash_cifrada=%d arranque_seguro=%d\n", esp_flash_encryption_enabled() ? 1 : 0,
                   esp_secure_boot_enabled() ? 1 : 0);
-    Serial.printf("reloj=%s | buffer: pendientes=%lu/%lu ocupacion=%u%% libres=%luKB cuarentena=%lu\n",
-                  relojSincronizado() ? "sntp_synced" : "unsynced", (unsigned long)buffer.pendientes(),
+    Serial.printf("reloj=%s espera_hora_connect=%lus | buffer: pendientes=%lu/%lu ocupacion=%u%% libres=%luKB "
+                  "cuarentena=%lu\n",
+                  relojSincronizado() ? "sntp_synced" : "unsynced",
+                  (unsigned long)(mqtt.esperaHoraMs() / 1000), (unsigned long)buffer.pendientes(),
                   (unsigned long)buffer.capacidad(), (unsigned)buffer.ocupacionPct(),
                   (unsigned long)(buffer.bytesLibres() / 1024), (unsigned long)buffer.cuarentenados());
     Serial.printf("perdidas: total=%lu episodio=%lu abierto=%d | heap=%lu (min %lu)\n",

@@ -92,12 +92,17 @@ public:
     /// Un `conectar()` que no llega a intentarlo (enfriamiento, sin CA o sin
     /// credenciales) no cuenta.
     uint32_t fallosTotales() const { return _fallosTotales; }
+    /// HU-09 esc. 2: el CONNECT está retenido porque falta la hora SNTP.
+    bool esperandoHora() const { return _esperaHora.esperando(); }
+    uint32_t esperaHoraMs() const { return _esperaHora.esperaMs(millis()); }
 
 private:
     bool _cargarCA();
     void _alRecibir(String& topico, String& payload);
     /// HU-09 esc. 2: vigencia de la cadena del broker con la hora SNTP.
     core::VigenciaCertificado _vigenciaBroker();
+    /// HU-09 esc. 2: registra que el CONNECT se retuvo por falta de hora.
+    void _retenerSinHora();
 
     WiFiClientSecure& _tls;
     MQTTClient _mqtt{MQTT_BUFFER_BYTES, MQTT_BUFFER_BYTES};
@@ -117,7 +122,8 @@ private:
 
     bool _caCargada = false;
     bool _aprovisionado = false;
-    bool _vigenciaPendiente = false;  // sesión abierta sin hora: revisar al llegar SNTP
+    // HU-09 esc. 2: sin hora no sale el CONNECT; el tope solo avisa y reintenta SNTP.
+    core::EsperaHoraCertificado _esperaHora{TLS_ESPERA_HORA_TOPE_MS};
     uint32_t _ultimoIntentoMs = 0;
     // Reintentos de conexión espaciados 5 s → 60 s: un broker caído o que
     // rechaza la credencial no se martillea con un handshake TLS cada 5 s.
