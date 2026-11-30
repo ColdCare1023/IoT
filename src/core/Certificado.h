@@ -145,9 +145,20 @@ IntentoConexionBroker conectarBroker(CanalBroker& canal);
  * criterio prohíbe. Resta sin signo sobre `millis()`: correcta a través del
  * desbordamiento.
  */
+/// Tope mínimo de la espera. Cada aviso reinicia SNTP (`esp_sntp_restart`), que
+/// cancela la consulta en curso. Una consulta al primer servidor dura, en el peor
+/// caso, el retardo de arranque aleatorio (CONFIG_LWIP_SNTP_MAXIMUM_STARTUP_DELAY,
+/// 5 s) + la resolución DNS (DNS_PEOR_BLOQUEO_MS, 21 s) + la espera de respuesta
+/// (SNTP_RECV_TIMEOUT, 15 s) = 41 s; 60 s deja margen. Con un tope menor (o 0)
+/// SNTP no llegaría a sincronizar nunca y el nodo no volvería a conectar.
+constexpr uint32_t ESPERA_HORA_TOPE_MINIMO_MS = 60000u;
+
 class EsperaHoraCertificado {
 public:
-    explicit EsperaHoraCertificado(uint32_t topeMs) : _topeMs(topeMs) {}
+    /// Un `topeMs` por debajo de `ESPERA_HORA_TOPE_MINIMO_MS` se eleva al mínimo
+    /// (el firmware además lo rechaza al compilar: MQTTManager.cpp).
+    explicit EsperaHoraCertificado(uint32_t topeMs)
+        : _topeMs(topeMs < ESPERA_HORA_TOPE_MINIMO_MS ? ESPERA_HORA_TOPE_MINIMO_MS : topeMs) {}
 
     /// Se quiso conectar sin hora en `ahoraMs`. La primera llamada abre la
     /// espera. true si la espera acaba de cruzar el tope o, ya cruzado, pasó

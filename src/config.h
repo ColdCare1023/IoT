@@ -113,6 +113,7 @@
 // del broker y el CONNECT (que lleva el token) NO sale. Tras este tope sin hora
 // el nodo lo registra en el log y fuerza otra consulta SNTP, y lo repite cada
 // tope; sigue SIN conectar (no hay excepción) y las lecturas, en LittleFS.
+// Mínimo 60 s (core::ESPERA_HORA_TOPE_MINIMO_MS): un valor menor no compila.
 #ifndef TLS_ESPERA_HORA_TOPE_MS
   #define TLS_ESPERA_HORA_TOPE_MS   300000UL
 #endif

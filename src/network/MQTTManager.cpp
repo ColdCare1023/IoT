@@ -12,6 +12,8 @@
 #include "../system/Watchdog.h"
 
 static_assert(MQTT_PORT == 8883, "HU-14: solo mqtts (TLS) en 8883; no hay fallback a 1883.");
+static_assert(TLS_ESPERA_HORA_TOPE_MS >= core::ESPERA_HORA_TOPE_MINIMO_MS,
+              "HU-09: TLS_ESPERA_HORA_TOPE_MS < 60 s reiniciaria SNTP antes de que responda (ver core/Certificado.h).");
 
 MQTTManager::MQTTManager(WiFiClientSecure& tls) : _tls(tls) {}
 

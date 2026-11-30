@@ -161,21 +161,37 @@ void test_hu09_esc2_espera_de_hora_termina_con_sntp(void) {
 }
 
 void test_hu09_esc2_espera_de_hora_sobrevive_al_desbordamiento_de_millis(void) {
-    core::EsperaHoraCertificado espera(10000);
+    core::EsperaHoraCertificado espera(60000);
     const uint32_t inicio = 0xFFFFF000u;  // ~4 s antes del desbordamiento
     TEST_ASSERT_FALSE(espera.registrarSinHora(inicio));
-    TEST_ASSERT_FALSE(espera.registrarSinHora(inicio + 9999u));  // ya desbordó
-    TEST_ASSERT_TRUE(espera.registrarSinHora(inicio + 10000u));
-    TEST_ASSERT_EQUAL_UINT32(10000, espera.esperaMs(inicio + 10000u));
+    TEST_ASSERT_FALSE(espera.registrarSinHora(inicio + 59999u));  // ya desbordó
+    TEST_ASSERT_TRUE(espera.registrarSinHora(inicio + 60000u));
+    TEST_ASSERT_EQUAL_UINT32(60000, espera.esperaMs(inicio + 60000u));
 }
 
-void test_hu09_esc2_tope_de_espera_nulo_no_desactiva_la_espera(void) {
-    // Un tope 0 (mal configurado) no abre una excepción: solo avisa en cada intento.
-    core::EsperaHoraCertificado espera(0);
-    TEST_ASSERT_TRUE(espera.registrarSinHora(5));
-    TEST_ASSERT_TRUE(espera.esperando());
-    TEST_ASSERT_TRUE(core::decidirEnvioCredenciales(VigenciaCertificado::SinHora) ==
-                     core::EnvioCredenciales::EsperarHora);
+// HU-09 esc. 2 (revisión del 29/11/2026): con un tope de 0 o de pocos segundos
+// cada vuelta de la tarea de red (~500 ms) pedía esp_sntp_restart(), que
+// cancela la consulta en curso (retardo de arranque de hasta 5 s + 15 s de
+// espera de respuesta): SNTP no sincronizaba nunca y el nodo no conectaba más.
+void test_hu09_esc2_tope_de_espera_por_debajo_del_minimo_se_eleva(void) {
+    TEST_ASSERT_TRUE(core::ESPERA_HORA_TOPE_MINIMO_MS >= 60000u);
+    for (uint32_t tope : {0u, 1u, 500u, 5000u, core::ESPERA_HORA_TOPE_MINIMO_MS - 1}) {
+        core::EsperaHoraCertificado espera(tope);
+        TEST_ASSERT_EQUAL_UINT32(core::ESPERA_HORA_TOPE_MINIMO_MS, espera.topeMs());
+        // Vueltas de la tarea de red cada 500 ms: ningún aviso (ni reinicio de
+        // SNTP) antes del mínimo.
+        TEST_ASSERT_FALSE(espera.registrarSinHora(0));
+        for (uint32_t t = 500; t < core::ESPERA_HORA_TOPE_MINIMO_MS; t += 500) {
+            TEST_ASSERT_FALSE(espera.registrarSinHora(t));
+        }
+        TEST_ASSERT_TRUE(espera.registrarSinHora(core::ESPERA_HORA_TOPE_MINIMO_MS));
+        TEST_ASSERT_EQUAL_UINT32(1, espera.avisos());
+        // Ni el tope elevado abre una excepción: el CONNECT sigue retenido.
+        TEST_ASSERT_TRUE(core::decidirPasoConexion(0, false, VigenciaCertificado::SinHora) ==
+                         core::PasoConexion::NoIntentarSinHora);
+    }
+    core::EsperaHoraCertificado normal(300000);
+    TEST_ASSERT_EQUAL_UINT32(300000, normal.topeMs());
 }
 
 // HU-09 esc. 2 (revisión del 29/11/2026): la decisión completa de la conexión
@@ -368,7 +384,7 @@ void run_tests_certificado(void) {
     RUN_TEST(test_hu09_esc2_espera_de_hora_avisa_al_cruzar_el_tope);
     RUN_TEST(test_hu09_esc2_espera_de_hora_termina_con_sntp);
     RUN_TEST(test_hu09_esc2_espera_de_hora_sobrevive_al_desbordamiento_de_millis);
-    RUN_TEST(test_hu09_esc2_tope_de_espera_nulo_no_desactiva_la_espera);
+    RUN_TEST(test_hu09_esc2_tope_de_espera_por_debajo_del_minimo_se_eleva);
     RUN_TEST(test_hu09_esc2_paso_de_conexion_sin_hora_nunca_abre_tls_ni_envia_connect);
     RUN_TEST(test_hu09_esc2_paso_de_conexion_con_hora);
     RUN_TEST(test_hu09_esc2_secuencia_vencido_sin_sntp_no_transmite_credenciales);

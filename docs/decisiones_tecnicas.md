@@ -149,6 +149,12 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   conectar sin poder comprobar la vigencia es justo lo que prohíbe el criterio. El costo es que un local sin
   acceso a NTP no transmite: las lecturas esperan en LittleFS (~83 h a 10 s) y el backend ve el LWT o la
   ausencia de datos. La consola `estado` muestra `espera_hora_connect`.
+- **Mínimo del tope: 60 s (`core::ESPERA_HORA_TOPE_MINIMO_MS`).** Cada aviso llama a `esp_sntp_restart`, que
+  cancela la consulta en curso; una consulta tarda hasta 41 s en el peor caso (retardo de arranque aleatorio
+  de 5 s + DNS 21 s + 15 s de espera de respuesta). Con un tope de 0 o de pocos segundos la tarea de red
+  (una vuelta cada ~500 ms) reiniciaba SNTP antes de que respondiera y el nodo no volvía a conectar. Un
+  `TLS_ESPERA_HORA_TOPE_MS` menor no compila (`static_assert`) y la clase eleva al mínimo cualquier valor
+  inferior.
 - **`CONFIG_MBEDTLS_HAVE_TIME_DATE`: no se habilita por ahora.** Los entornos `esp32dev` y `demo` enlazan las
   librerías precompiladas de Arduino-ESP32 3.3.12 (su `sdkconfig` trae `# CONFIG_MBEDTLS_HAVE_TIME_DATE is
   not set`); cambiarlo exige `custom_sdkconfig`, es decir, la compilación híbrida de pioarduino, que
