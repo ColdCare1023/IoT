@@ -155,6 +155,8 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   (una vuelta cada ~500 ms) reiniciaba SNTP antes de que respondiera y el nodo no volvía a conectar. Un
   `TLS_ESPERA_HORA_TOPE_MS` menor no compila (`static_assert`) y la clase eleva al mínimo cualquier valor
   inferior.
+- **Interacción con la OTA (IOT-004).** Una imagen a prueba que retiene el CONNECT sin hora no se revierte por
+  eso a la anterior (que conectaría sin comprobar la vigencia): ver ADR-14, con sus límites.
 - **`CONFIG_MBEDTLS_HAVE_TIME_DATE`: no se habilita por ahora.** Los entornos `esp32dev` y `demo` enlazan las
   librerías precompiladas de Arduino-ESP32 3.3.12 (su `sdkconfig` trae `# CONFIG_MBEDTLS_HAVE_TIME_DATE is
   not set`); cambiarlo exige `custom_sdkconfig`, es decir, la compilación híbrida de pioarduino, que
@@ -209,6 +211,21 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
 - **Vuelta atrás.** `verifyRollbackLater()` deja la imagen nueva *a prueba*: se confirma cuando captura una
   lectura y conecta con el broker; si no lo logra en 15 min se invalida y el bootloader vuelve a la
   anterior, que lo informa con `ota_revertida`. Una imagen a prueba no acepta otra OTA.
+- **Sin hora SNTP durante la prueba (29/11/2026, HU-09 esc. 2).** La imagen que retiene el CONNECT por falta
+  de hora (ADR-12) no podía conectar en un local sin NTP: a los 15 min se revertía a la anterior, que en las
+  versiones previas conecta y envía el token sin comprobar la vigencia del certificado. La OTA deshacía sola
+  la corrección. Ahora, si la imagen capturó, el tiempo con el CONNECT retenido sin hora no cuenta para el
+  plazo (`core::evaluarArranque`, `DecisionArranque::ProrrogaSinHora`, pruebas nativas): ni se confirma ni se
+  revierte, se registra una vez en el log y el plazo corre en cuanto llega la hora. Sin captura la imagen se
+  revierte igual (está rota).
+- **Límites de esa prórroga.** (1) El anti-rollback por `secure_version` NO lo cubre: el eFuse sube solo al
+  confirmar la imagen (`esp_ota_mark_app_valid_cancel_rollback`), así que durante la prueba la anterior sigue
+  siendo arrancable aunque la nueva tenga un `secure_version` mayor. (2) Un reinicio con la imagen aún a
+  prueba (corte de energía, watchdog) hace que el bootloader la marque abortada y vuelva a la anterior: en un
+  local sin NTP y con cortes, la reversión a la versión sin la corrección sigue siendo posible. Cerrarlo del
+  todo exige confirmar la imagen sin conexión con el broker o no ofrecer la versión anterior como respaldo;
+  **pendiente de decisión** (afecta a la garantía de vuelta atrás de IOT-004). (3) Mientras dure la prórroga
+  el despliegue queda `enviado` en el backend. Hoy no es explotable: el nodo de campo no tiene OTA activa.
 - **Resultado.** Solo el nodo cierra el despliegue en el backend (`ota_confirmada`, `ota_fallida`,
   `ota_rechazada`, `ota_revertida`).
 - **Verificado.** Pruebas nativas de la orden, versiones, SHA-256 por partes (vectores FIPS) y decisión de

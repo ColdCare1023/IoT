@@ -92,9 +92,10 @@ public:
     /// Un `conectar()` que no llega a intentarlo (enfriamiento, sin CA o sin
     /// credenciales) no cuenta.
     uint32_t fallosTotales() const { return _fallosTotales; }
-    /// HU-09 esc. 2: el CONNECT está retenido porque falta la hora SNTP.
-    bool esperandoHora() const { return _esperaHora.esperando(); }
+    /// HU-09 esc. 2: duración de la espera de la hora SNTP en curso (0 si no hay).
     uint32_t esperaHoraMs() const { return _esperaHora.esperaMs(millis()); }
+    /// HU-09 esc. 2 / IOT-004: tiempo total con el CONNECT retenido sin hora.
+    uint32_t retenidoSinHoraMs() const { return _esperaHora.retenidoTotalMs(millis()); }
 
 private:
     bool _cargarCA();

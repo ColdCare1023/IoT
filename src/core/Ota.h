@@ -45,12 +45,25 @@ bool parsearOrdenOTA(const std::string& json, const std::string& deviceId, Orden
                      std::string& motivo);
 
 /// Autodiagnóstico de una imagen recién instalada (arranque "a prueba").
-enum class DecisionArranque : uint8_t { Esperar, Confirmar, Revertir };
+enum class DecisionArranque : uint8_t {
+    Esperar,
+    Confirmar,
+    Revertir,
+    /// Pasó el plazo, pero la imagen captura y el CONNECT está retenido porque
+    /// falta la hora SNTP (HU-09 esc. 2): ni se confirma ni se revierte.
+    ProrrogaSinHora,
+};
 
 /// Se confirma cuando el nodo capturó una lectura y conectó con el broker;
 /// si no lo logra en `plazoMs`, se revierte. Sin imagen a prueba: Confirmar.
+///
+/// HU-09 esc. 2: `msRetenidoSinHora` es el tiempo en que el CONNECT estuvo
+/// retenido por falta de hora SNTP. Si la imagen captura, ese tiempo NO cuenta
+/// para el plazo: revertir a la imagen anterior en un local sin NTP la
+/// devolvería a una versión que conecta sin comprobar la vigencia del
+/// certificado. Sin captura la imagen está rota y se revierte igual.
 DecisionArranque evaluarArranque(bool imagenAPrueba, bool capturoLectura, bool conectoBroker,
-                                 uint32_t msDesdeArranque, uint32_t plazoMs);
+                                 uint32_t msDesdeArranque, uint32_t plazoMs, uint32_t msRetenidoSinHora = 0);
 
 }  // namespace core
 

@@ -165,7 +165,8 @@ public:
     /// otro `topeMs` desde el último aviso.
     bool registrarSinHora(uint32_t ahoraMs);
 
-    /// Llegó la hora: la espera termina (el total de avisos se conserva).
+    /// Llegó la hora: la espera termina en la última vuelta vista sin hora (el
+    /// total de avisos y el tiempo retenido se conservan).
     void registrarHora();
 
     bool esperando() const { return _esperando; }
@@ -175,6 +176,9 @@ public:
     uint32_t topeMs() const { return _topeMs; }
     /// Avisos de tope emitidos desde el arranque.
     uint32_t avisos() const { return _avisos; }
+    /// Tiempo total con el CONNECT retenido sin hora desde el arranque (esperas
+    /// cerradas + la en curso). Lo usa el autodiagnóstico OTA (IOT-004).
+    uint32_t retenidoTotalMs(uint32_t ahoraMs) const { return _acumuladoMs + esperaMs(ahoraMs); }
 
 private:
     uint32_t _topeMs;
@@ -183,6 +187,8 @@ private:
     uint32_t _inicioMs = 0;
     uint32_t _ultimoAvisoMs = 0;
     uint32_t _avisos = 0;
+    uint32_t _ultimoSinHoraMs = 0;  ///< última vuelta vista sin hora (cierra la espera)
+    uint32_t _acumuladoMs = 0;
 };
 
 }  // namespace core

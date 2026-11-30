@@ -128,6 +128,7 @@ bool EsperaHoraCertificado::registrarSinHora(uint32_t ahoraMs) {
         _topeSuperado = false;
         _inicioMs = ahoraMs;
     }
+    _ultimoSinHoraMs = ahoraMs;
     const bool toca = _topeSuperado ? (uint32_t)(ahoraMs - _ultimoAvisoMs) >= _topeMs
                                     : (uint32_t)(ahoraMs - _inicioMs) >= _topeMs;
     if (!toca) return false;
@@ -138,6 +139,7 @@ bool EsperaHoraCertificado::registrarSinHora(uint32_t ahoraMs) {
 }
 
 void EsperaHoraCertificado::registrarHora() {
+    if (_esperando) _acumuladoMs += _ultimoSinHoraMs - _inicioMs;
     _esperando = false;
     _topeSuperado = false;
 }

@@ -956,8 +956,12 @@ static void consolidarTokenRelevo() {
 /// si no lo logra en el plazo, la invalida y el bootloader vuelve a la anterior.
 static void verificarArranqueOTA() {
     if (!g_imagenAPrueba) return;
+    // HU-09 esc. 2: el tiempo con el CONNECT retenido por falta de hora no
+    // cuenta; revertir en un local sin NTP volvería a una imagen que conecta
+    // sin comprobar la vigencia del certificado (ADR-14).
+    static bool prorrogaAvisada = false;
     switch (core::evaluarArranque(true, g_capturoLectura, g_conectoBroker, millis(),
-                                  OTA_PLAZO_VERIFICACION_MS)) {
+                                  OTA_PLAZO_VERIFICACION_MS, mqtt.retenidoSinHoraMs())) {
         case core::DecisionArranque::Confirmar: {
             confirmarImagen();
             g_imagenAPrueba = false;
@@ -973,6 +977,14 @@ static void verificarArranqueOTA() {
             LOG_E("OTA", "La imagen nueva no capturo y conecto a tiempo: se revierte a la anterior.");
             desconectarConAviso("ota_revertida");
             revertirImagen();  // no vuelve
+            break;
+        case core::DecisionArranque::ProrrogaSinHora:
+            if (!prorrogaAvisada) {
+                prorrogaAvisada = true;
+                LOG_E("OTA", "Imagen a prueba sin hora SNTP tras %lu s: no se confirma ni se revierte; el plazo "
+                             "corre solo con hora (HU-09, ADR-14).",
+                      (unsigned long)(millis() / 1000));
+            }
             break;
         default:
             break;
