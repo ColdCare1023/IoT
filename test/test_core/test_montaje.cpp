@@ -4,13 +4,17 @@
  *
  * Antes, al primer fallo de `LittleFS.begin(false)` se formateaba toda la
  * partición (BufferLittleFS.cpp). Ahora se reintenta el montaje y, si de
- * verdad no monta, la evidencia se guarda en NVS ANTES de formatear. Formatear
- * o no sigue siendo una decisión del equipo (`formatearSiNoMonta`).
+ * verdad no monta, la evidencia y un volcado acotado del superbloque se
+ * guardan en NVS ANTES de formatear. Formatear o no es una decisión provisional
+ * (`formatearSiNoMonta`).
  */
 #include <unity.h>
 
+#include <cstring>
+#include <string>
 #include <vector>
 
+#include "core/Consola.h"
 #include "core/MontajeBuffer.h"
 
 using core::ResultadoMontaje;
@@ -27,12 +31,25 @@ public:
     std::vector<uint32_t> esperas;
     int escriturasAlFormatear = -1;  ///< escrituras de evidencia vistas al formatear
     const int* escrituras = nullptr;
+    /// HU-06 esc. 2: contenido crudo de la partición (8 KB: bloques 0 y 1).
+    std::vector<uint8_t> crudo = std::vector<uint8_t>(8192, 0xFF);
+    bool lecturaFalla = false;
+    int lecturasCrudas = 0;
+    size_t volcadoAlFormatear = 0;  ///< bytes de volcado ya guardados al formatear
+    const std::vector<uint8_t>* volcado = nullptr;
 
     bool hayParticion() override { return particion; }
+    bool leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) override {
+        lecturasCrudas++;
+        if (lecturaFalla || desplazamiento + longitud > crudo.size()) return false;
+        std::memcpy(datos, &crudo[desplazamiento], longitud);
+        return true;
+    }
     bool montar() override { return ++montajes > fallosAntesDeMontar; }
     bool formatearYMontar() override {
         formateos++;
         if (escrituras != nullptr) escriturasAlFormatear = *escrituras;
+        if (volcado != nullptr) volcadoAlFormatear = volcado->size();
         return formateoMonta;
     }
     void esperar(uint32_t ms) override { esperas.push_back(ms); }
@@ -56,7 +73,23 @@ public:
         hay = true;
         return true;
     }
+    std::vector<uint8_t> volcado;
+    bool fallarVolcado = false;
+    bool guardarVolcado(const uint8_t datos[core::TAM_VOLCADO_MONTAJE]) override {
+        if (fallarVolcado) return false;
+        volcado.assign(datos, datos + core::TAM_VOLCADO_MONTAJE);
+        return true;
+    }
 };
+
+/// Partición con un superbloque de LittleFS reconocible en los bloques 0 y 1.
+static void ponerSuperbloque(FsGuion& fs) {
+    for (size_t b = 0; b < 2; ++b) {
+        uint8_t* p = &fs.crudo[b * core::VOLCADO_TAM_BLOQUE_FS];
+        for (size_t i = 0; i < core::VOLCADO_BYTES_POR_BLOQUE; ++i) p[i] = (uint8_t)(i + b);
+        std::memcpy(p + 8, "littlefs", 8);
+    }
+}
 
 /// Un fallo transitorio del montaje ya no borra el buffer: se reintenta y,
 /// si monta, no se formatea; el reintento queda contado.
@@ -156,7 +189,130 @@ void test_evidencia_acumula_entre_arranques(void) {
     TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Formateado);
 }
 
+// ── HU-06 esc. 2: volcado acotado ANTES de formatear ─────────────────────
+
+/// Si no monta, antes de formatear se copia a NVS el comienzo de los bloques 0
+/// y 1 (el par de metadatos con el superbloque de LittleFS): el formateo ya no
+/// borra la única evidencia del fallo.
+void test_sin_montaje_vuelca_el_superbloque_antes_de_formatear(void) {
+    FsGuion fs;
+    fs.fallosAntesDeMontar = 1000;
+    ponerSuperbloque(fs);
+    EvidenciaMemoria p;
+    fs.volcado = &p.volcado;
+    const core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, core::PoliticaMontaje());
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Formateado);
+    TEST_ASSERT_EQUAL_UINT32(core::TAM_VOLCADO_MONTAJE, (uint32_t)fs.volcadoAlFormatear);  // antes
+    TEST_ASSERT_TRUE(inf.volcadoGuardado);
+    TEST_ASSERT_EQUAL_UINT32(2 * core::VOLCADO_BYTES_POR_BLOQUE, inf.volcadoBytes);
+
+    core::VolcadoMontaje v;
+    TEST_ASSERT_TRUE(core::decodificarVolcadoMontaje(p.volcado.data(), p.volcado.size(), v));
+    TEST_ASSERT_EQUAL_UINT32(9, v.bootId);
+    TEST_ASSERT_EQUAL_UINT32(3, v.intentosFallidos);
+    TEST_ASSERT_EQUAL_UINT32(2 * core::VOLCADO_BYTES_POR_BLOQUE, v.bytesLeidos);
+    TEST_ASSERT_EQUAL_MEMORY(&fs.crudo[0], v.datos, core::VOLCADO_BYTES_POR_BLOQUE);
+    TEST_ASSERT_EQUAL_MEMORY(&fs.crudo[core::VOLCADO_TAM_BLOQUE_FS], v.datos + core::VOLCADO_BYTES_POR_BLOQUE,
+                             core::VOLCADO_BYTES_POR_BLOQUE);
+
+    const std::string j = core::exportarVolcadoMontaje(p.volcado.data(), p.volcado.size());
+    TEST_ASSERT_TRUE(j.find("\"integro\":true") != std::string::npos);
+    TEST_ASSERT_TRUE(j.find("\"superbloque_littlefs\":true") != std::string::npos);
+    TEST_ASSERT_TRUE(j.find("\"boot_id\":9") != std::string::npos);
+    TEST_ASSERT_TRUE(j.find("6c6974746c656673") != std::string::npos);  // "littlefs" en hex
+}
+
+/// Con la política de no formatear el volcado también queda (es evidencia del
+/// fallo, no solo un respaldo previo al formateo).
+void test_sin_montaje_y_sin_formateo_tambien_vuelca(void) {
+    FsGuion fs;
+    fs.fallosAntesDeMontar = 1000;
+    ponerSuperbloque(fs);
+    EvidenciaMemoria p;
+    core::PoliticaMontaje politica;
+    politica.formatearSiNoMonta = false;
+    const core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, politica);
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Fallido);
+    TEST_ASSERT_TRUE(inf.volcadoGuardado);
+    TEST_ASSERT_EQUAL_UINT32(core::TAM_VOLCADO_MONTAJE, (uint32_t)p.volcado.size());
+}
+
+/// Montaje normal o con reintento: ni se lee la partición en crudo ni se vuelca.
+void test_montaje_correcto_no_vuelca(void) {
+    FsGuion fs;
+    fs.fallosAntesDeMontar = 1;
+    EvidenciaMemoria p;
+    const core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, core::PoliticaMontaje());
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Montado);
+    TEST_ASSERT_EQUAL_INT(0, fs.lecturasCrudas);
+    TEST_ASSERT_TRUE(p.volcado.empty());
+    TEST_ASSERT_FALSE(inf.volcadoGuardado);
+}
+
+/// Si la partición ni siquiera se puede leer en crudo, el volcado queda igual
+/// (0 bytes leídos): también es evidencia. Y se formatea.
+void test_volcado_con_lectura_fallida_queda_registrado(void) {
+    FsGuion fs;
+    fs.fallosAntesDeMontar = 1000;
+    fs.lecturaFalla = true;
+    EvidenciaMemoria p;
+    const core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, core::PoliticaMontaje());
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Formateado);
+    TEST_ASSERT_TRUE(inf.volcadoGuardado);
+    TEST_ASSERT_EQUAL_UINT32(0, inf.volcadoBytes);
+    const std::string j = core::exportarVolcadoMontaje(p.volcado.data(), p.volcado.size());
+    TEST_ASSERT_TRUE(j.find("\"bytes_leidos\":0") != std::string::npos);
+    TEST_ASSERT_TRUE(j.find("\"superbloque_littlefs\":false") != std::string::npos);
+}
+
+/// Un NVS que no acepta el volcado se informa (evento `arranque`); no impide
+/// formatear. Y la política puede desactivar el volcado.
+void test_volcado_que_no_se_guarda_se_informa_y_politica_sin_volcado(void) {
+    FsGuion fs;
+    fs.fallosAntesDeMontar = 1000;
+    EvidenciaMemoria p;
+    p.fallarVolcado = true;
+    core::InformeMontajeFS inf = core::montarSistemaArchivos(fs, p, 9, core::PoliticaMontaje());
+    TEST_ASSERT_TRUE(inf.resultado == ResultadoMontaje::Formateado);
+    TEST_ASSERT_FALSE(inf.volcadoGuardado);
+
+    FsGuion otro;
+    otro.fallosAntesDeMontar = 1000;
+    EvidenciaMemoria q;
+    core::PoliticaMontaje politica;
+    politica.volcarAntesDeFormatear = false;
+    inf = core::montarSistemaArchivos(otro, q, 9, politica);
+    TEST_ASSERT_EQUAL_INT(0, otro.lecturasCrudas);
+    TEST_ASSERT_TRUE(q.volcado.empty());
+}
+
+/// Un volcado dañado se exporta como no íntegro, no se oculta.
+void test_volcado_danado_se_marca(void) {
+    uint8_t b[core::TAM_VOLCADO_MONTAJE];
+    core::VolcadoMontaje v;
+    v.bootId = 4;
+    v.bytesLeidos = 512;
+    core::codificarVolcadoMontaje(v, b);
+    b[40] ^= 0xFF;
+    core::VolcadoMontaje leido;
+    TEST_ASSERT_FALSE(core::decodificarVolcadoMontaje(b, sizeof(b), leido));
+    const std::string j = core::exportarVolcadoMontaje(b, sizeof(b));
+    TEST_ASSERT_TRUE(j.find("\"integro\":false") != std::string::npos);
+}
+
+/// El comando `volcado` exige la consola desbloqueada (IOT-002).
+void test_comando_volcado_exige_desbloqueo(void) {
+    TEST_ASSERT_TRUE(core::comandoRequiereDesbloqueo("volcado", ""));
+}
+
 void run_tests_montaje(void) {
+    RUN_TEST(test_sin_montaje_vuelca_el_superbloque_antes_de_formatear);
+    RUN_TEST(test_sin_montaje_y_sin_formateo_tambien_vuelca);
+    RUN_TEST(test_montaje_correcto_no_vuelca);
+    RUN_TEST(test_volcado_con_lectura_fallida_queda_registrado);
+    RUN_TEST(test_volcado_que_no_se_guarda_se_informa_y_politica_sin_volcado);
+    RUN_TEST(test_volcado_danado_se_marca);
+    RUN_TEST(test_comando_volcado_exige_desbloqueo);
     RUN_TEST(test_montaje_que_falla_una_vez_no_formatea);
     RUN_TEST(test_montaje_normal_no_escribe_evidencia);
     RUN_TEST(test_sin_montaje_deja_evidencia_antes_de_formatear);

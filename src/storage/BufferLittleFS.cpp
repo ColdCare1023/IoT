@@ -222,6 +222,33 @@ bool BufferLittleFS::LittleFSMontaje::formatearYMontar() {
     return LittleFS.begin(true, "/littlefs", 10, LITTLEFS_ETIQUETA_PARTICION);
 }
 
+// HU-06 esc. 2: lectura en crudo para el volcado previo al formateo. Con Flash
+// Encryption (`produccion`) esp_partition_read descifra una partición cifrada.
+bool BufferLittleFS::LittleFSMontaje::leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) {
+    const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                                        LITTLEFS_ETIQUETA_PARTICION);
+    if (p == nullptr || desplazamiento + longitud > p->size) return false;
+    return esp_partition_read(p, desplazamiento, datos, longitud) == ESP_OK;
+}
+
+// "fs_volcado" (532 B, ver core::codificarVolcadoMontaje): se sobrescribe con
+// el último fallo de montaje. NVS va cifrado en `produccion`.
+bool BufferLittleFS::EvidenciaMontajeNVS::guardarVolcado(const uint8_t datos[core::TAM_VOLCADO_MONTAJE]) {
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, false)) return false;
+    const bool ok = nvs.putBytes("fs_volcado", datos, core::TAM_VOLCADO_MONTAJE) == core::TAM_VOLCADO_MONTAJE;
+    nvs.end();
+    return ok;
+}
+
+bool BufferLittleFS::leerVolcadoMontaje(uint8_t datos[core::TAM_VOLCADO_MONTAJE]) {
+    Preferences nvs;
+    if (!nvs.begin(NVS_NAMESPACE, true)) return false;
+    const size_t n = nvs.getBytes("fs_volcado", datos, core::TAM_VOLCADO_MONTAJE);
+    nvs.end();
+    return n == core::TAM_VOLCADO_MONTAJE;
+}
+
 // "fs_montaje" (28 B): 'F''S''M''1', 5 contadores y CRC32 de los bytes 0..23.
 bool BufferLittleFS::EvidenciaMontajeNVS::cargar(core::EvidenciaMontaje& e) {
     uint8_t b[28];
@@ -270,6 +297,12 @@ bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint
         LOG_E("Buffer", "LittleFS no monto en %lu intento(s): %s (evidencia en NVS: %s, formateos=%lu).",
               (unsigned long)_informeFS.intentosFallidos, core::nombreResultadoMontaje(_informeFS.resultado),
               _informeFS.evidenciaPersistida ? "si" : "NO", (unsigned long)_informeFS.evidencia.formateos);
+    }
+    if (_informeFS.resultado == core::ResultadoMontaje::Formateado ||
+        _informeFS.resultado == core::ResultadoMontaje::Fallido) {
+        LOG_E("Buffer", "Volcado de la particion antes de formatear: %s (%lu B; comando 'volcado').",
+              _informeFS.volcadoGuardado ? "guardado en NVS" : "NO guardado",
+              (unsigned long)_informeFS.volcadoBytes);
     }
     if (_informeFS.resultado != core::ResultadoMontaje::Montado &&
         _informeFS.resultado != core::ResultadoMontaje::Formateado) {

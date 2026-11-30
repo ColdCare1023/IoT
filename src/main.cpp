@@ -552,7 +552,8 @@ static void atenderConsola() {
         if (verbo == "ayuda" || verbo == "help") {
             Serial.println("Comandos: estado | rssi | nvs set <clave> <valor> | nvs borrar <clave> | "
                            "tls csr [nueva] | tls certificado <base64_der> | tls borrar | "
-                           "reiniciar | desbloquear <clave_servicio> | bloquear | cuarentena [<desde> [n]]"
+                           "reiniciar | desbloquear <clave_servicio> | bloquear | cuarentena [<desde> [n]] | "
+                           "volcado"
 #if MODO_DEMO
                            " | demo excursion <temp_C> <n_lecturas>"
 #endif
@@ -623,6 +624,16 @@ static void atenderConsola() {
                               (unsigned long)siguiente, (unsigned long)pagina.n);
             } else {
                 Serial.printf("[CUARENTENA] fin: %lu linea(s).\n", (unsigned long)n);
+            }
+        } else if (verbo == "volcado") {
+            // HU-06 esc. 2: copia acotada de la partición (superbloque de
+            // LittleFS) que se guardó en NVS antes de formatear.
+            uint8_t v[core::TAM_VOLCADO_MONTAJE];
+            if (BufferLittleFS::leerVolcadoMontaje(v)) {
+                Serial.print("[VOLCADO] ");
+                Serial.println(core::exportarVolcadoMontaje(v, sizeof(v)).c_str());
+            } else {
+                Serial.println("[VOLCADO] Sin volcado: LittleFS no ha fallado al montar.");
             }
         } else if (verbo == "rssi") {
             imprimirRssi();
@@ -1384,6 +1395,8 @@ void setup() {
         d.sinSigno("fs_intentos_fallidos", fs.intentosFallidos);
         d.sinSigno("fs_formateos_total", fs.evidencia.formateos);
         d.booleano("fs_evidencia_persistida", fs.evidenciaPersistida);
+        d.booleano("fs_volcado_guardado", fs.volcadoGuardado);  // antes de formatear
+        d.sinSigno("fs_volcado_bytes", fs.volcadoBytes);
         d.booleano("consola_protegida", g_aprovisionadoAlArrancar && !g_huellaServicio.isEmpty());
         d.cadena("particion", particionEnEjecucion());  // IOT-004
         d.booleano("certificado_cliente", mqtt.certificadoCliente());  // IOT-006

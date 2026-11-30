@@ -24,16 +24,22 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   `ColaLecturas::montar` sobre un volumen que monta. Los reintentos cubren un fallo transitorio;
   ante un superbloque dañado (fallo determinista) rara vez ayudan, y con el valor por defecto se
   sigue formateando la partición entera: en ese caso el criterio de HU-06 esc. 2 ("descartar
-  únicamente archivos comprobadamente corruptos") **no se cumple**. **Pendiente de decisión del
-  equipo:** formatear tras los reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`, comportamiento previo:
-  continuidad del monitoreo) o no formatear (`=0`: el nodo opera sin buffer, contando cada lectura
-  como perdida, y la partición queda intacta). Intacta no equivale a recuperable: en el entorno
-  `produccion` la descarga UART está desactivada por eFuse (`seguridad_produccion.sdkconfig`) y
-  littlefs va cifrada (`partitions_produccion.csv`), así que un volcado con `esptool read_flash` es
-  imposible en un nodo de campo; solo serviría un comando del propio firmware que lea la partición en
-  bruto con `esp_partition_read` (descifra con la clave del chip), hoy inexistente. Otra opción, no
-  implementada: copiar a NVS el inicio de los bloques 0 y 1 (superbloque) antes de formatear, como
-  evidencia de la causa.
+  únicamente archivos comprobadamente corruptos") **no se cumple** para los registros de la cola.
+  **Volcado previo (30/11/2026).** Antes de formatear (y también con `=0`), el firmware lee en crudo
+  los primeros 256 B de los bloques 0 y 1 de la partición (el par de metadatos con el superbloque de
+  LittleFS) con `esp_partition_read`, que en `produccion` descifra con la clave del chip, y los guarda
+  en NVS (`fs_volcado`, 532 B con CRC32: `boot_id`, intentos fallidos, bytes leídos y datos). Si la
+  partición ni se puede leer, el volcado queda igual con 0 bytes leídos. El evento `arranque` publica
+  `fs_volcado_guardado` y `fs_volcado_bytes`, y el comando de consola `volcado` (consola
+  desbloqueada) lo exporta en una línea JSON con los datos en hex y si aparece la marca `littlefs`.
+  Así el formateo ya no borra la única evidencia de la causa. La lógica es `core::montarSistemaArchivos`
+  (pruebas nativas `test_sin_montaje_vuelca_el_superbloque_antes_de_formatear`,
+  `test_volcado_con_lectura_fallida_queda_registrado` y siguientes, con un doble de la partición).
+  **Decisión provisional, pendiente de ratificar con el asesor:** se mantiene formatear tras los
+  reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`: continuidad del monitoreo, con la evidencia y el volcado
+  ya en NVS). Con `=0` el nodo opera sin buffer, cuenta cada lectura como perdida y deja la partición
+  intacta para un análisis posterior desde el propio firmware. Falta ENE-02 con 14 cortes en banco,
+  incluidos cortes durante `guardar()` (TP2).
 
 ## ADR-02 · Liberar solo con acuse lógico; cuarentena en vez de borrar
 

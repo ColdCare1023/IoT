@@ -32,6 +32,9 @@ public:
     /// silencio: `formateado` y `informeSistemaArchivos()` van al evento `arranque`.
     bool begin(bool& formateado, core::InformeMontaje& informe, uint32_t bootId);
     const core::InformeMontajeFS& informeSistemaArchivos() const { return _informeFS; }
+    /// HU-06 esc. 2 (comando `volcado`): el último volcado acotado de la
+    /// partición, guardado en NVS antes de formatear. false si no hay.
+    static bool leerVolcadoMontaje(uint8_t datos[core::TAM_VOLCADO_MONTAJE]);
 
     core::ResultadoGuardado guardar(const core::RegistroLectura& registro);
     /// Varias lecturas con una escritura por segmento (ver ColaLecturas::guardarLote).
@@ -104,12 +107,14 @@ private:
         bool montar() override;
         bool formatearYMontar() override;
         void esperar(uint32_t ms) override { delay(ms); }
+        bool leerCrudo(size_t desplazamiento, uint8_t* datos, size_t longitud) override;
     };
 
     class EvidenciaMontajeNVS : public core::PersistenciaMontaje {
     public:
         bool cargar(core::EvidenciaMontaje& e) override;
         bool guardar(const core::EvidenciaMontaje& e) override;
+        bool guardarVolcado(const uint8_t datos[core::TAM_VOLCADO_MONTAJE]) override;
     };
 
     class ClavesNVS : public core::AlmacenClaves {
