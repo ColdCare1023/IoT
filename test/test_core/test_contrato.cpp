@@ -194,10 +194,13 @@ void test_payload_sin_mc38_door_open_null(void) {
     TEST_ASSERT_TRUE(contiene(j, "\"sensor_fault\":false"));  // no es una falla
 }
 
-/// HU-04 esc. 4, tal como lo produce el entorno `sin_mc38` (-DMC38_INSTALADO=0):
-/// capturar() nunca pone la bandera del MC-38 y la lectura pasa por LittleFS
-/// antes de publicarse. La captura térmica no cambia.
-void test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null(void) {
+/// HU-04 esc. 4: capturar() rellena la puerta con core::fijarPuerta(r,
+/// MC38_INSTALADO != 0, ...). Con el sensor no instalado (entorno `sin_mc38`)
+/// ningún dato de puerta entra al registro, aunque llegue uno, y tras pasar por
+/// el registro de LittleFS el payload sale con door_open = null y
+/// mc38_status = "not_installed". La compilación de la variante con
+/// -DMC38_INSTALADO=0 la comprueba el CI (`pio run -e sin_mc38`), no esta prueba.
+void test_hu04_esc4_fijar_puerta_sin_mc38_tras_littlefs_door_open_null(void) {
     core::RegistroLectura capturado;
     capturado.bootId = 42;
     capturado.seqNo = 7;
@@ -210,12 +213,23 @@ void test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null(void)
     capturado.fwMayor = 1;
     capturado.fwMenor = 2;
     capturado.fwParche = 3;
+    // Un registro reutilizado con restos de puerta: fijarPuerta los limpia.
+    capturado.poner(core::BANDERA_MC38_INSTALADO, true);
+    capturado.poner(core::BANDERA_PUERTA_ABIERTA, true);
+    capturado.puertaAbiertaS = 9;
+    capturado.puertaRachaS = 9;
+    core::LecturaPuerta puerta;
+    puerta.huboApertura = true;
+    puerta.abiertaEnVentanaS = 40;
+    puerta.rachaS = 90;
+    core::fijarPuerta(capturado, /*mc38Instalado=*/false, puerta);
 
     uint8_t buf[core::TAM_REGISTRO];
     core::codificarRegistro(capturado, buf);
     core::RegistroLectura guardado;
     TEST_ASSERT_TRUE(core::decodificarRegistro(buf, guardado));
     TEST_ASSERT_FALSE(guardado.tiene(core::BANDERA_MC38_INSTALADO));
+    TEST_ASSERT_FALSE(guardado.tiene(core::BANDERA_PUERTA_ABIERTA));
 
     const std::string j = core::serializarTelemetria(guardado, DEVICE, core::BaseTiempo());
     TEST_ASSERT_FALSE(j.empty());
@@ -226,6 +240,30 @@ void test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null(void)
     TEST_ASSERT_TRUE(contiene(j, "\"temp_ds18b20\":4.25"));
     TEST_ASSERT_TRUE(contiene(j, "\"temp_sht31\":21.10"));
     TEST_ASSERT_TRUE(contiene(j, "\"sensor_fault\":false"));
+}
+
+/// HU-04: con el MC-38 instalado fijarPuerta copia la ventana y la racha,
+/// saturando en 65535 s (campos de 16 bits del registro).
+void test_hu04_fijar_puerta_con_mc38(void) {
+    core::RegistroLectura r = registroEjemplo();
+    core::LecturaPuerta puerta;
+    puerta.huboApertura = true;
+    puerta.abiertaEnVentanaS = 40;
+    puerta.rachaS = 70000;
+    core::fijarPuerta(r, /*mc38Instalado=*/true, puerta);
+    TEST_ASSERT_TRUE(r.tiene(core::BANDERA_MC38_INSTALADO));
+    TEST_ASSERT_TRUE(r.tiene(core::BANDERA_PUERTA_ABIERTA));
+    TEST_ASSERT_EQUAL_UINT16(40, r.puertaAbiertaS);
+    TEST_ASSERT_EQUAL_UINT16(65535, r.puertaRachaS);
+
+    puerta.huboApertura = false;
+    puerta.abiertaEnVentanaS = 0;
+    puerta.rachaS = 0;
+    core::fijarPuerta(r, true, puerta);
+    TEST_ASSERT_TRUE(r.tiene(core::BANDERA_MC38_INSTALADO));
+    TEST_ASSERT_FALSE(r.tiene(core::BANDERA_PUERTA_ABIERTA));
+    const std::string j = core::serializarTelemetria(r, DEVICE, core::BaseTiempo());
+    TEST_ASSERT_TRUE(contiene(j, "\"door_open\":false"));
 }
 
 void test_payload_puerta_prolongada_agrega_racha(void) {
@@ -350,7 +388,8 @@ void run_tests_contrato(void) {
     RUN_TEST(test_payload_falla_ds18b20_es_null_con_sensor_fault);
     RUN_TEST(test_payload_falla_sht31_no_invalida_ds18b20);
     RUN_TEST(test_payload_sin_mc38_door_open_null);
-    RUN_TEST(test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null);
+    RUN_TEST(test_hu04_esc4_fijar_puerta_sin_mc38_tras_littlefs_door_open_null);
+    RUN_TEST(test_hu04_fijar_puerta_con_mc38);
     RUN_TEST(test_payload_puerta_prolongada_agrega_racha);
     RUN_TEST(test_payload_incoherente_no_se_publica);
     RUN_TEST(test_payload_peor_caso_cabe_y_el_exceso_no_se_publica);

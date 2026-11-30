@@ -17,7 +17,7 @@
 | **Conectar MC-38 al pin acordado** | `[HW]` | Reed switch en GPIO 27 a GND con pull-up interno. | **PASS** | `[MC38] GPIO27, estado inicial: cerrada.` |
 | **Verificar evento de apertura** | `[FW]` | Cada cambio estable genera un evento `puerta` con la hora del cambio; la telemetría resume la ventana (`door_open`, `door_open_s`). | **PASS** | Sección 3 y 4 |
 | **Apertura prolongada (esc. 3)** | `[FW]` | Con la puerta abierta más de 60 s el payload agrega `door_open_streak_s`. | **PASS** | Lectura a 48 s: `null`; a 78 s: `78` (sección 4) |
-| **Probar codificación sin MC-38** | `[FW]` | `door_open = null`, `mc38_status = not_installed`. | **PASS (host)** | `test_payload_sin_mc38_door_open_null`, `test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null` (29/11/2026, pasa por el registro de LittleFS); compila con `-DMC38_INSTALADO=0` en el entorno `sin_mc38`, que el CI compila desde el 29/11/2026 |
+| **Probar codificación sin MC-38** | `[FW]` | `door_open = null`, `mc38_status = not_installed`. | **PASS (host)** | `test_payload_sin_mc38_door_open_null`, `test_hu04_esc4_fijar_puerta_sin_mc38_tras_littlefs_door_open_null` (29/11/2026: `core::fijarPuerta`, la función que usa `capturar()`, con el sensor no instalado, y el registro de LittleFS; prueba de códec y contrato, no ejecuta `capturar()`); compila con `-DMC38_INSTALADO=0` en el entorno `sin_mc38`, que el CI compila desde el 29/11/2026 (sin registro de una ejecución del CI todavía) |
 | **Registrar evidencia** | `[QA]` | Logs de hardware guardados. | **PASS** | Este documento |
 
 ---

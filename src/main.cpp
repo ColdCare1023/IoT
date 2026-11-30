@@ -163,20 +163,21 @@ static core::RegistroLectura capturar() {
     alimentarWatchdog();
     core::fijarSHT31(r, sht31.leer());  // independiente del DS18B20
 
+    // HU-04: sin MC-38 (esc. 4) la puerta queda vacía: door_open = null y
+    // mc38_status = "not_installed" (core::fijarPuerta, pruebas nativas).
+    core::LecturaPuerta puerta;
 #if MC38_INSTALADO
-    r.poner(core::BANDERA_MC38_INSTALADO, true);
-    r.poner(core::BANDERA_PUERTA_ABIERTA, mc38.huboApertura());
-    const uint32_t abiertaS = mc38.segundosAbiertaEnVentana();
-    const uint32_t rachaS = mc38.rachaSegundos();
-    r.puertaAbiertaS = (uint16_t)(abiertaS > 65535u ? 65535u : abiertaS);
+    puerta.huboApertura = mc38.huboApertura();
+    puerta.abiertaEnVentanaS = mc38.segundosAbiertaEnVentana();
     // HU-35: la apertura en curso viaja desde el primer segundo, no solo
     // pasado un umbral. `door_open_s` solo cuenta dentro de la ventana de
     // muestreo y nunca supera el intervalo, así que no sirve para decir
     // cuánto lleva abierta la puerta. El umbral del aviso lo aplica el
     // backend (PUERTA_UMBRAL_PROLONGADA_SEGUNDOS).
-    r.puertaRachaS = (uint16_t)(rachaS > 65535u ? 65535u : rachaS);
+    puerta.rachaS = mc38.rachaSegundos();
     mc38.cerrarVentana();
 #endif
+    core::fijarPuerta(r, MC38_INSTALADO != 0, puerta);
 
     r.fwMayor = FW_MAYOR;
     r.fwMenor = FW_MENOR;
