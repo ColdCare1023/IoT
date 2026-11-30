@@ -540,8 +540,10 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
     arranque.
   - Si el ensayo se corta a medias, `buffer descartar` detiene el llenado, espera a que la tarea de captura
     lo confirme y borra la cola por tandas de 10 segmentos, para no pasar el watchdog de 5 s. Lo que se
-    capture después del comando no se borra. Se informa como `config_modificada` (`accion` = `descartar`,
-    `registros`).
+    capture después del comando no se borra. Tampoco la cuarentena ni los registros retenidos en su segmento
+    (ADR-02): son rechazos, no pendientes; su segmento sale de la FIFO pero sigue en flash hasta que pasan a
+    la cuarentena (`test_descartar_conserva_los_retenidos_del_segmento_de_cabeza`). Se informa como
+    `config_modificada` (`accion` = `descartar`, `registros`).
   - Mientras dura el ensayo, `ESP32_FARMACIA_01` no publica y el backend abre «Sin datos». Es esperado: se
     anota en la evidencia con la hora de inicio y de fin.
 

@@ -333,7 +333,8 @@ public:
     /// Borra como mucho `maxSegmentos` segmentos de la cabeza con id hasta
     /// `ultimoId` (el de `prepararDescarte`), por tandas para no retener el
     /// cerrojo. Devuelve los registros pendientes descartados en la llamada;
-    /// `quedan` indica si falta algún segmento. La cuarentena no se toca.
+    /// `quedan` indica si falta algún segmento. La cuarentena no se toca, ni
+    /// los retenidos (ADR-02): su segmento sale de la FIFO pero sigue en flash.
     uint32_t descartarTanda(uint32_t ultimoId, uint32_t maxSegmentos, bool& quedan);
 
     // ── Estado para diagnóstico / HU-48 ─────────────────────────────────
@@ -411,8 +412,6 @@ private:
     static MotivoCuarentena _motivoDeCodigo(uint8_t codigo, const DescriptorRetenido* descriptores);
     bool _persistirRetenidos();
     void _cargarRetenidos();
-    /// Quita los retenidos de un segmento que se borra (`buffer descartar`).
-    void _olvidarRetenidos(uint32_t id);
     /// La cabeza dejó de estar retenida (acuse o cuarentena con sitio).
     void _liberarRetenidoCabeza();
     /// La cola necesita el sitio: borra el segmento retenido más antiguo fuera

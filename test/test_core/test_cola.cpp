@@ -1347,6 +1347,53 @@ void test_descartar_por_tandas_respeta_lo_guardado_despues(void) {
     TEST_ASSERT_EQUAL_UINT32(8, r.seqNo);
 }
 
+/// ADR-18 + ADR-02: `buffer descartar` borra pendientes, no rechazados. Un
+/// retenido en el segmento de cabeza se conserva (como la cuarentena): el
+/// segmento sale de la FIFO pero no se borra, y nada se pierde sin rastro.
+void test_descartar_conserva_los_retenidos_del_segmento_de_cabeza(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    core::ColaLecturas cola(a, p, configSinEspacio(5, 10));
+    cola.montar();
+    guardarN(cola, 1, 8);  // segmentos {1-5} {6-8}
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Rechazado, ResultadoEnvio::Fallo};
+    tx.motivo = "dispositivo_no_autorizado";
+    core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(7, cola.pendientes());
+
+    const uint32_t ultimo = cola.prepararDescarte();
+    bool quedan = true;
+    uint32_t descartados = 0;
+    while (quedan) descartados += cola.descartarTanda(ultimo, 1, quedan);
+    TEST_ASSERT_EQUAL_UINT32(7, descartados);  // solo los pendientes
+    TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
+    TEST_ASSERT_EQUAL_UINT32(1, cola.retenidosEnCola());
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)a.segmentos.count(1));  // el retenido sigue en flash
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(2));
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.cuarentenaDescartados);
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    core::EntradaCuarentena e;
+    TEST_ASSERT_TRUE(cola.leerRetenido(0, entrada));
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)e.registro[8]);
+    TEST_ASSERT_EQUAL_STRING("dispositivo_no_autorizado", e.detalle.c_str());
+
+    // Tras reiniciar sigue retenido y fuera de la FIFO; con sitio pasa a la cuarentena.
+    core::ColaLecturas tras(a, p, configSinEspacio(5, 10));
+    tras.montar();
+    TEST_ASSERT_EQUAL_UINT32(0, tras.pendientes());
+    TEST_ASSERT_EQUAL_UINT32(1, tras.retenidosEnCola());
+    a.libres = 1024 * 1024;
+    TransmisorGuion ok;
+    const core::ResumenDrenaje r = core::drenar(tras, ok, 100);
+    TEST_ASSERT_EQUAL_INT(1, r.retenidosMigrados);
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)ok.enviados.size());
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(1));
+}
+
 void test_descartar_con_la_cola_vacia_no_hace_nada(void) {
     AlmacenMemoria a;
     PerdidasMemoria p;
@@ -1628,6 +1675,7 @@ void run_tests_cola(void) {
     RUN_TEST(test_sin_margen_en_el_sistema_de_archivos_es_saturacion);
     RUN_TEST(test_perdidas_sobreviven_al_reinicio);
     RUN_TEST(test_descartar_por_tandas_respeta_lo_guardado_despues);
+    RUN_TEST(test_descartar_conserva_los_retenidos_del_segmento_de_cabeza);
     RUN_TEST(test_descartar_con_la_cola_vacia_no_hace_nada);
     RUN_TEST(test_extremos_de_los_pendientes_entre_segmentos);
     RUN_TEST(test_extremos_con_la_cabeza_acusada_y_abierta);

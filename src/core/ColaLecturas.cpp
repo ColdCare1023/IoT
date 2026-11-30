@@ -706,13 +706,6 @@ bool ColaLecturas::_desalojarRetenido() {
     return false;
 }
 
-void ColaLecturas::_olvidarRetenidos(uint32_t id) {
-    const int k = _buscarRetenido(id);
-    if (k < 0) return;
-    _retenidos.erase(_retenidos.begin() + k);
-    _persistirRetenidos();
-}
-
 bool ColaLecturas::leerRetenido(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]) {
     uint32_t i = 0;
     for (const auto& r : _retenidos) {
@@ -789,8 +782,9 @@ uint32_t ColaLecturas::descartarTanda(uint32_t ultimoId, uint32_t maxSegmentos, 
         if (_segmentos.empty() || _segmentos[0].id > ultimoId) break;
         const Segmento& cabeza = _segmentos[0];
         if (cabeza.registros > _cursorIndice) descartados += cabeza.registros - _cursorIndice;
-        _olvidarRetenidos(cabeza.id);
-        _almacen.borrarSegmento(cabeza.id);
+        // ADR-02: los retenidos son rechazados, no pendientes; como la
+        // cuarentena, no se tocan. El segmento sale de la FIFO y queda en flash.
+        if (_buscarRetenido(cabeza.id) < 0) _almacen.borrarSegmento(cabeza.id);
         _segmentos.erase(_segmentos.begin());
         _cursorIndice = 0;
     }
