@@ -307,12 +307,19 @@ uint32_t ColaLecturas::cuarentenaEnDesborde() {
 
 size_t ColaLecturas::bytesComprometidosCola() const {
     // Bloques que la cola todavía va a ocupar hasta su capacidad nominal: los
-    // segmentos que faltan y lo que le queda por crecer al segmento abierto.
+    // segmentos que faltan, lo que le queda por crecer al segmento abierto y
+    // los metadatos de directorio de esos segmentos. LittleFS suelta los pares
+    // de metadatos al borrar archivos y los vuelve a pedir al crearlos; se
+    // reserva la parte de `BLOQUES_METADATOS_LITTLEFS` (el mismo presupuesto
+    // que `bytesMinimosParticion`) proporcional a los segmentos que faltan.
     const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
     const size_t bloquesSegmento = bloquesPara((size_t)_config.registrosPorSegmento * TAM_REGISTRO, tb);
     const size_t faltan =
         _segmentos.size() < _config.maxSegmentos ? _config.maxSegmentos - _segmentos.size() : 0;
     size_t bloques = faltan * bloquesSegmento;
+    if (_config.maxSegmentos > 0) {
+        bloques += bloquesPara(faltan * BLOQUES_METADATOS_LITTLEFS, _config.maxSegmentos);
+    }
     if (!_segmentos.empty() && !_segmentos.back().sellado) {
         const size_t usados = bloquesPara((size_t)_segmentos.back().registros * TAM_REGISTRO, tb);
         if (bloquesSegmento > usados) bloques += bloquesSegmento - usados;

@@ -48,7 +48,9 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   partición junto con la v1 heredada: 9 bloques, `bytesMinimosParticionConCuarentena`), la entrada va
   al desborde, **sin tope de entradas**: se admite mientras los bytes libres reales de LittleFS
   superen la reserva de 16 KB más los bloques que la cola necesita todavía para su capacidad nominal
-  (`ColaLecturas::bytesComprometidosCola`) más un bloque. Solo sin ese espacio físico se descarta, con
+  (`ColaLecturas::bytesComprometidosCola`: los de datos y la parte de los 16 bloques de metadatos de
+  directorio proporcional a los segmentos que faltan, porque LittleFS suelta esos pares al drenar y
+  los vuelve a pedir al llenarse) más un bloque. Solo sin ese espacio físico se descarta, con
   evidencia persistente en NVS (clave propia `cuar_desc`, con CRC: total, `boot_id`, `seq_no` y motivo del
   último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`, `ultimo_descartado_*`).
   La clave `perdidas` sigue siendo PER1 de 44 B, sin cambios: el firmware admite rollback OTA y la
@@ -61,8 +63,10 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   registros exige la consola desbloqueada (IOT-002): son lecturas de la cadena de frío. Las páginas
   acotan el tiempo sin atender MQTT (≈ 1 s a 115 200 baudios por página).
   **Límite físico, con números.** Por encima de lo nominal el presupuesto deja 39 bloques (desarrollo,
-  1472 KB) o 23 (producción, 1408 KB), ≈ 1600 o ≈ 900 entradas de desborde; en el nodo serán algo más
-  si los metadatos de LittleFS ocupan menos que los 16 bloques reservados. Una entrada (96 B) ocupa más
+  1472 KB) o 23 (producción, 1408 KB), ≈ 1600 o ≈ 900 entradas de desborde. Con la cola vacía el
+  desborde no usa los 16 bloques de metadatos presupuestados (prueba nativa con un almacén por bloques
+  de 4 KB y pares de directorio: tras rechazar 30 000 lecturas, la cola vuelve a guardar 30 000 sin
+  pérdidas). Una entrada (96 B) ocupa más
   que el registro (40 B), y el espacio que libera un segmento drenado vuelve a quedar comprometido para
   la cola. Por eso un rechazo del backlog entero (p. ej. todo más antiguo que 7 días,
   `lectura_invalida`; o un equipo no registrado, `dispositivo_no_autorizado`) con 30 000 lecturas

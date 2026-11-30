@@ -32,16 +32,43 @@ public:
     int cortarProximaCuarentena = -1; ///< ≥0: el próximo anexo a la cuarentena solo graba N bytes
     int anexos = 0;                   ///< llamadas a `anexar`
 
+    /// >0: modela LittleFS por bloques de este tamaño. Cada archivo ocupa
+    /// bloques enteros y el directorio de segmentos un par de metadatos
+    /// (2 bloques) por cada `archivosPorPar` archivos, como los pares que
+    /// LittleFS divide al crecer el directorio y suelta al vaciarse.
+    size_t tamBloque = 0;
+    size_t archivosPorPar = 50;
+
+    static size_t bloques(size_t bytes, size_t tb) { return (bytes + tb - 1) / tb; }
+    size_t bloquesMetadatos(size_t archivos) const {
+        const size_t pares = archivos == 0 ? 1 : (archivos + archivosPorPar - 1) / archivosPorPar;
+        return 2 * pares;
+    }
     size_t ocupados() const {
+        if (tamBloque > 0) {
+            size_t b = bloques(cuarentena.size(), tamBloque) + bloquesMetadatos(segmentos.size());
+            for (const auto& kv : segmentos) b += bloques(kv.second.size(), tamBloque);
+            return b * tamBloque;
+        }
         size_t n = cuarentena.size();
         for (const auto& kv : segmentos) n += kv.second.size();
         return n;
     }
-    size_t caben(size_t n) const {
+    /// Cuántos de `n` bytes caben al anexar a un archivo de `tam` bytes
+    /// (`archivoNuevo`: crea una entrada más en el directorio de segmentos).
+    size_t caben(size_t n, size_t tam = 0, bool archivoNuevo = false) const {
         if (capacidad == 0) return n;
         const size_t usados = ocupados();
         const size_t hay = capacidad > usados ? capacidad - usados : 0;
-        return n < hay ? n : hay;
+        if (tamBloque == 0) return n < hay ? n : hay;
+        size_t libresB = hay / tamBloque;
+        if (archivoNuevo) {
+            const size_t extra = bloquesMetadatos(segmentos.size() + 1) - bloquesMetadatos(segmentos.size());
+            if (extra > libresB) return 0;
+            libresB -= extra;
+        }
+        const size_t maxBytes = bloques(tam, tamBloque) * tamBloque + libresB * tamBloque - tam;
+        return n < maxBytes ? n : maxBytes;
     }
 
     std::vector<uint32_t> listarSegmentos() override {
@@ -60,7 +87,9 @@ public:
             aEscribir = (size_t)cortarProximaEscritura < n ? (size_t)cortarProximaEscritura : n;
             cortarProximaEscritura = -1;
         }
-        aEscribir = caben(aEscribir);
+        auto existe = segmentos.find(id);
+        aEscribir = caben(aEscribir, existe == segmentos.end() ? 0 : existe->second.size(), existe == segmentos.end());
+        if (aEscribir == 0 && existe == segmentos.end()) return 0;
         auto& v = segmentos[id];
         v.insert(v.end(), d, d + aEscribir);
         return aEscribir;
@@ -88,7 +117,7 @@ public:
             if ((size_t)cortarProximaCuarentena < n) n = (size_t)cortarProximaCuarentena;
             cortarProximaCuarentena = -1;
         }
-        n = caben(n);
+        n = caben(n, cuarentena.size());
         cuarentena.insert(cuarentena.end(), d, d + n);
         return n;
     }
@@ -396,8 +425,9 @@ void test_rechazo_con_cuarentena_llena_va_al_desborde_sin_bloquear(void) {
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 2;
     c.tamBloqueFs = 1;  // volumen simulado con resolución de byte
-    // Volumen = cola nominal (10 × 10 × 40 B) + sitio para 4 entradas.
-    a.capacidad = 10 * 10 * core::TAM_REGISTRO + 4 * core::TAM_ENTRADA_CUARENTENA;
+    // Volumen = cola nominal (10 × 10 × 40 B, con sus metadatos: a resolución
+    // de byte, BLOQUES_METADATOS_LITTLEFS bytes) + sitio para 4 entradas.
+    a.capacidad = 10 * 10 * core::TAM_REGISTRO + core::BLOQUES_METADATOS_LITTLEFS + 4 * core::TAM_ENTRADA_CUARENTENA;
     core::ColaLecturas cola(a, p, c);
     cola.montar();
     guardarN(cola, 1, 6);
@@ -661,8 +691,8 @@ void test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola(void) {
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 1;
     c.tamBloqueFs = 1;
-    // Cola nominal (4000 B) + 1 entrada nominal + 2 de desborde.
-    a.capacidad = 10 * 10 * core::TAM_REGISTRO + 3 * core::TAM_ENTRADA_CUARENTENA;
+    // Cola nominal (4000 B + sus metadatos) + 1 entrada nominal + 2 de desborde.
+    a.capacidad = 10 * 10 * core::TAM_REGISTRO + core::BLOQUES_METADATOS_LITTLEFS + 3 * core::TAM_ENTRADA_CUARENTENA;
     core::ColaLecturas cola(a, p, c);
     cola.montar();
     guardarN(cola, 1, 10);
@@ -681,6 +711,38 @@ void test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola(void) {
         TEST_ASSERT_TRUE(cola.guardar(lectura(s)) == ResultadoGuardado::Guardado);
     }
     TEST_ASSERT_EQUAL_UINT32(100, cola.pendientes());
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.total);
+}
+
+/// Lo mismo contando como LittleFS: bloques de 4 KB y pares de metadatos del
+/// directorio de segmentos, que se sueltan al drenar y vuelven a hacer falta
+/// cuando la cola se llena otra vez (revisión adversarial del 29/11/2026: el
+/// desborde se comía esos bloques y la cola perdía ~1000 lecturas antes de
+/// llegar a 30 000). Partición de desarrollo y configuración del firmware.
+void test_desborde_no_se_come_los_metadatos_que_la_cola_necesita(void) {
+    AlmacenMemoria a;
+    a.tamBloque = 4096;
+    a.archivosPorPar = 50;  // 300 segmentos → 6 pares, 12 bloques (< 16 presupuestados)
+    a.capacidad = 0x170000;  // partitions.csv
+    PerdidasMemoria p;
+    const core::ConfigCola c;  // 100 × 300, reserva 16 KB, 250 nominales, bloque 4 KB
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    for (uint32_t s = 1; s <= 30000; ++s) {
+        TEST_ASSERT_TRUE(cola.guardar(lectura(s)) == ResultadoGuardado::Guardado);
+    }
+    TransmisorGuion tx;
+    tx.porDefecto = ResultadoEnvio::Rechazado;
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 30000);
+    TEST_ASSERT_FALSE(r.detenido);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
+    TEST_ASSERT_TRUE(cola.cuarentenaEnDesborde() > 0);  // el desborde sigue existiendo
+
+    // Un corte largo después: la cola vuelve a su capacidad nominal sin pérdidas.
+    for (uint32_t s = 30001; s <= 60000; ++s) {
+        TEST_ASSERT_TRUE(cola.guardar(lectura(s)) == ResultadoGuardado::Guardado);
+    }
+    TEST_ASSERT_EQUAL_UINT32(30000, cola.pendientes());
     TEST_ASSERT_EQUAL_UINT32(0, p.guardado.total);
 }
 
@@ -1031,6 +1093,7 @@ void run_tests_cola(void) {
     RUN_TEST(test_escritura_parcial_en_cuarentena_no_desalinea_las_siguientes);
     RUN_TEST(test_desborde_de_cuarentena_lo_limita_el_espacio_real_no_un_tope);
     RUN_TEST(test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola);
+    RUN_TEST(test_desborde_no_se_come_los_metadatos_que_la_cola_necesita);
     RUN_TEST(test_cuarentena_nominal_cabe_en_la_particion_en_bloques);
     RUN_TEST(test_cursor_perdido_reenvia_desde_el_inicio);
     RUN_TEST(test_corte_entre_borrado_y_cursor);

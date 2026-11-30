@@ -23,9 +23,12 @@
 # cola no necesita para su capacidad nominal.
 #
 # El buffer de 30 000 lecturas necesita 300 bloques de datos + reserva de
-# 16 KB + metadatos = 1280 KB (core::bytesMinimosParticion); 1472 KB deja 48
-# bloques de holgura para la copia en escritura de LittleFS. El firmware
-# avisa al arrancar si la partición queda por debajo.
+# 16 KB (cursor, CA y copia en escritura de LittleFS) + 16 bloques de
+# metadatos = 1280 KB (core::bytesMinimosParticion); de los 48 bloques que
+# deja 1472 KB, 9 son la cuarentena nominal y 39 el desborde. El desborde no
+# toca la reserva ni los metadatos que la cola aún necesita
+# (core::ColaLecturas::bytesComprometidosCola). El firmware avisa al arrancar
+# si la partición queda por debajo.
 #
 # 0x290000 + 0x170000 = 0x400000 = 4 MB exactos, sin hueco final.
 #
