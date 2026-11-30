@@ -35,7 +35,8 @@ public:
 
     core::ResultadoGuardado guardar(const core::RegistroLectura& registro);
     /// Varias lecturas con una escritura por segmento (ver ColaLecturas::guardarLote).
-    core::ResultadoGuardado guardarLote(const core::RegistroLectura* registros, size_t n, size_t& guardados);
+    core::ResultadoGuardado guardarLote(const core::RegistroLectura* registros, size_t n, size_t& guardados,
+                                        core::ContarPerdidas contar = core::ContarPerdidas::Si);
 
     /// Drena con el mutex tomado SOLO alrededor de cada operación de cola.
     core::ResumenDrenaje drenar(core::Transmisor& transmisor, int maxPorCiclo);

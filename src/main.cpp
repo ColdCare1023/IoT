@@ -280,10 +280,13 @@ static void llenarBufferBanco() {
     const uint32_t epoch = epochAhora();
     for (uint32_t i = 0; i < tanda; ++i) lote[i] = core::registroSintetico(plantilla, g_seqNo + 1 + i, uptime, epoch);
     size_t guardados = 0;
-    const core::ResultadoGuardado resultado = buffer.guardarLote(lote, tanda, guardados);
+    // H12: un sintético que no cabe no es una lectura perdida; no cuenta en
+    // perdidas_total ni consume seq_no (lo usa la próxima captura real).
+    const core::ResultadoGuardado resultado =
+        buffer.guardarLote(lote, tanda, guardados, core::ContarPerdidas::No);
     const uint32_t seqAnterior = g_seqNo;
     const bool falla = resultado != core::ResultadoGuardado::Guardado;
-    g_seqNo = core::ultimoSeqIntentadoBanco(seqAnterior, guardados, falla);
+    g_seqNo = core::ultimoSeqBanco(seqAnterior, (uint32_t)guardados);
     for (size_t i = 0; i < guardados; ++i) {
         --g_bancoPorLlenar;
         if ((seqAnterior + i + 1) % 1000 == 0) {
@@ -292,8 +295,8 @@ static void llenarBufferBanco() {
         }
     }
     if (falla) {
-        LOG_E("Banco", "No se pudo escribir el registro sintetico seq=%lu: llenado detenido.",
-              (unsigned long)g_seqNo);
+        LOG_E("Banco", "Sintetico seq=%lu no cupo (%s): llenado detenido; no cuenta como perdida.",
+              (unsigned long)(g_seqNo + 1), textoGuardado(resultado));
         g_bancoPorLlenar = 0;
         return;
     }

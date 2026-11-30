@@ -95,6 +95,20 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   episodio. Aviso único al cruzar el 80 % (rearme bajo 70 %).
 - **Consecuencias.** La brecha es visible por tres vías: evento `buffer_saturado`, salto de `seq_no`
   y contador en `estado_nodo` (HU-48 esc. 2).
+- **Redacción de la política (HU-06 esc. 3).** «Al llegar al umbral de capacidad se **conserva la cola**
+  y la lectura nueva **no se almacena**; se cuenta como pérdida con su periodo afectado». El criterio del
+  plan que dice «descarta el más antiguo» describe el firmware anterior, no este (ver la observación de
+  SAT r1, H12). *Decisión provisional, pendiente de ratificar con el asesor*: la fija la prueba nativa
+  `test_saturacion_preserva_antiguas_y_cuenta_perdidas` y, para el modo banco,
+  `test_llenado_banco_no_cuenta_sinteticos_y_cada_perdida_real_una_vez`.
+- **Revisión (H12, 30/11/2026): doble conteo del modo banco.** En SAT r1 (v1.2.0) el sintético que no
+  cabía (seq 29998) se contó como pérdida y la lectura real que reutilizó su `seq_no` también: 61 `seq_no`
+  únicos con `episodio=62`. Un intento anterior consumía ese `seq_no` para no reutilizarlo, pero seguía
+  contando un sintético como lectura perdida. Ahora `buffer llenar` escribe con
+  `ContarPerdidas::No`: un sintético que no cabe no cuenta en `perdidas_total`, no abre episodio ni
+  consume `seq_no` (`core::ultimoSeqBanco`). El contador cuenta solo lecturas reales no almacenadas, una
+  vez cada una, y coincide con los huecos de `seq_no` en la base. Las lecturas reales siguen usando
+  `ContarPerdidas::Si` (valor por defecto). Falta repetir SAT con este firmware (TP2).
 
 ## ADR-04 · Sin hora inventada
 

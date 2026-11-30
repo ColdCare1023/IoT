@@ -149,6 +149,12 @@ size_t bloquesCuarentenaNominal(const ConfigCola& config, size_t tamBloque = 409
 size_t bytesMinimosParticionConCuarentena(const ConfigCola& config, size_t tamBloque = 4096);
 
 enum class ResultadoGuardado { Guardado, SaturadoNoAlmacenado, ErrorEscritura };
+
+/// HU-06 esc. 3: si un registro que no se pudo guardar cuenta como pérdida.
+/// `No` solo para registros que no son lecturas (sintéticos del ensayo de
+/// banco, ADR-18): el contador y el evento `buffer_saturado` cuentan
+/// lecturas reales, una vez cada una (H12, SAT r1).
+enum class ContarPerdidas { Si, No };
 enum class EstadoCabeza { Vacia, Ok, Corrupta };
 
 /// Motivo de cuarentena (primer byte de cada entrada).
@@ -231,14 +237,19 @@ public:
     /// lectura se cuenta como perdida sobre el histórico, no desde cero.
     void cargarPerdidas();
 
-    /// Guarda una lectura al final de la cola.
-    ResultadoGuardado guardar(const RegistroLectura& registro);
+    /// Guarda una lectura al final de la cola. Política de saturación (HU-06
+    /// esc. 3): con la cola llena se CONSERVA la cola y la lectura nueva NO se
+    /// almacena; se cuenta como pérdida con su periodo.
+    ResultadoGuardado guardar(const RegistroLectura& registro,
+                              ContarPerdidas contar = ContarPerdidas::Si);
 
     /// Guarda `n` lecturas seguidas escribiendo cada tramo de un mismo segmento
     /// en UNA operación del almacén (una llamada a LittleFS por tramo, no por
     /// registro). Mismo resultado que `n` llamadas a `guardar`; se detiene en
     /// el primer fallo. `guardados` recibe cuántas quedaron en la cola.
-    ResultadoGuardado guardarLote(const RegistroLectura* registros, size_t n, size_t& guardados);
+    /// `ContarPerdidas::No`: el que no cupo no cuenta (sintéticos de banco).
+    ResultadoGuardado guardarLote(const RegistroLectura* registros, size_t n, size_t& guardados,
+                                  ContarPerdidas contar = ContarPerdidas::Si);
 
     /// Lee el registro más antiguo sin acuse. `bruto` recibe los 40 bytes tal
     /// como están en flash (para cuarentena si está corrupto).

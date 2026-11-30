@@ -138,14 +138,14 @@ bool ColaLecturas::_hayEspacioParaSegmentoNuevo() {
     return _segmentos.size() < _config.maxSegmentos;
 }
 
-ResultadoGuardado ColaLecturas::guardar(const RegistroLectura& registro) {
+ResultadoGuardado ColaLecturas::guardar(const RegistroLectura& registro, ContarPerdidas contar) {
     uint8_t buf[TAM_REGISTRO];
     codificarRegistro(registro, buf);
 
     // Margen del sistema de archivos: sin él LittleFS no puede ni hacer el
     // copy-on-write del último bloque ni actualizar el cursor.
     if (_almacen.bytesLibres() < _config.reservaBytesLibres) {
-        _registrarPerdida(registro);
+        if (contar == ContarPerdidas::Si) _registrarPerdida(registro);
         return ResultadoGuardado::SaturadoNoAlmacenado;
     }
 
@@ -155,7 +155,7 @@ ResultadoGuardado ColaLecturas::guardar(const RegistroLectura& registro) {
     if (!hayCola) {
         if (!_hayEspacioParaSegmentoNuevo()) {
             // 100 %: se preservan las lecturas antiguas; la nueva no entra.
-            _registrarPerdida(registro);
+            if (contar == ContarPerdidas::Si) _registrarPerdida(registro);
             return ResultadoGuardado::SaturadoNoAlmacenado;
         }
         Segmento s;
@@ -176,7 +176,7 @@ ResultadoGuardado ColaLecturas::guardar(const RegistroLectura& registro) {
         } else {
             cola.sellado = true;  // cola desalineada: nada más se escribe aquí
         }
-        _registrarPerdida(registro);
+        if (contar == ContarPerdidas::Si) _registrarPerdida(registro);
         return ResultadoGuardado::ErrorEscritura;
     }
 
@@ -188,7 +188,8 @@ ResultadoGuardado ColaLecturas::guardar(const RegistroLectura& registro) {
     return ResultadoGuardado::Guardado;
 }
 
-ResultadoGuardado ColaLecturas::guardarLote(const RegistroLectura* registros, size_t n, size_t& guardados) {
+ResultadoGuardado ColaLecturas::guardarLote(const RegistroLectura* registros, size_t n, size_t& guardados,
+                                            ContarPerdidas contar) {
     guardados = 0;
     while (guardados < n) {
         const bool hayCola = !_segmentos.empty() && !_segmentos.back().sellado &&
@@ -196,7 +197,7 @@ ResultadoGuardado ColaLecturas::guardarLote(const RegistroLectura* registros, si
         // Sin margen libre o sin segmento abierto con hueco: el camino de un
         // registro decide (abre segmento, satura o cuenta la pérdida).
         if (!hayCola || _almacen.bytesLibres() < _config.reservaBytesLibres) {
-            const ResultadoGuardado r = guardar(registros[guardados]);
+            const ResultadoGuardado r = guardar(registros[guardados], contar);
             if (r != ResultadoGuardado::Guardado) return r;
             ++guardados;
             continue;
@@ -213,7 +214,7 @@ ResultadoGuardado ColaLecturas::guardarLote(const RegistroLectura* registros, si
             cola.registros += (uint32_t)completos;
             guardados += completos;
             cola.sellado = true;  // cola desalineada: nada más se escribe aquí
-            _registrarPerdida(registros[guardados]);
+            if (contar == ContarPerdidas::Si) _registrarPerdida(registros[guardados]);
             return ResultadoGuardado::ErrorEscritura;
         }
         cola.registros += (uint32_t)k;

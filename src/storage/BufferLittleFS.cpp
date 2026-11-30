@@ -317,9 +317,9 @@ core::ResultadoGuardado BufferLittleFS::guardar(const core::RegistroLectura& reg
 }
 
 core::ResultadoGuardado BufferLittleFS::guardarLote(const core::RegistroLectura* registros, size_t n,
-                                                    size_t& guardados) {
+                                                    size_t& guardados, core::ContarPerdidas contar) {
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
-    const core::ResultadoGuardado r = _cola.guardarLote(registros, n, guardados);
+    const core::ResultadoGuardado r = _cola.guardarLote(registros, n, guardados, contar);
     xSemaphoreGiveRecursive(_mutex);
     return r;
 }

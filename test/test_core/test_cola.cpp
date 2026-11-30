@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/ColaLecturas.h"
+#include "core/LlenadoBanco.h"
 
 using core::EstadoCabeza;
 using core::ResultadoEnvio;
@@ -1033,6 +1034,89 @@ void test_guardar_lote_con_la_cola_llena_guarda_lo_que_cabe(void) {
     TEST_ASSERT_EQUAL_UINT32(10, cola.pendientes());
 }
 
+/// HU-06 esc. 3 / H12 (SAT r1 del 17/11): el llenado de banco (`buffer
+/// llenar`) contaba como pérdida el sintético que no cabía y, además, la
+/// lectura real que reutilizaba su seq_no: 61 seq únicos con episodio=62.
+/// Política fijada: con la cola llena se CONSERVA la cola y NO se almacena lo
+/// nuevo; un sintético no es una lectura, así que no cuenta ni consume seq_no.
+/// Solo las lecturas reales no almacenadas cuentan, una vez cada una.
+void test_llenado_banco_no_cuenta_sinteticos_y_cada_perdida_real_una_vez(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ColaLecturas cola(a, p, config(5, 2));  // 10 posiciones
+    cola.montar();
+
+    uint32_t seq = 0;
+    std::vector<core::RegistroLectura> lote;
+    for (uint32_t i = 1; i <= 14; ++i) lote.push_back(lectura(seq + i));
+    size_t guardados = 0;
+    TEST_ASSERT_TRUE(cola.guardarLote(lote.data(), lote.size(), guardados, core::ContarPerdidas::No) ==
+                     ResultadoGuardado::SaturadoNoAlmacenado);
+    TEST_ASSERT_EQUAL_UINT32(10, (uint32_t)guardados);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.perdidas().total);
+    TEST_ASSERT_FALSE(cola.perdidas().episodioAbierto);
+    seq = core::ultimoSeqBanco(seq, (uint32_t)guardados);
+    TEST_ASSERT_EQUAL_UINT32(10, seq);
+
+    // Capturas reales con la cola saturada: cada una cuenta una vez.
+    TEST_ASSERT_TRUE(cola.guardar(lectura(++seq)) == ResultadoGuardado::SaturadoNoAlmacenado);
+    TEST_ASSERT_TRUE(cola.guardar(lectura(++seq)) == ResultadoGuardado::SaturadoNoAlmacenado);
+    TEST_ASSERT_EQUAL_UINT32(2, p.guardado.total);
+    TEST_ASSERT_EQUAL_UINT32(2, p.guardado.episodio);
+    TEST_ASSERT_EQUAL_UINT32(11, p.guardado.desdeSeq);
+    TEST_ASSERT_EQUAL_UINT32(12, p.guardado.hastaSeq);
+    // Pérdidas = seq_no del periodo afectado (sin doble conteo).
+    TEST_ASSERT_EQUAL_UINT32(p.guardado.hastaSeq - p.guardado.desdeSeq + 1, p.guardado.episodio);
+
+    // La cola se conservó: la cabeza sigue siendo la más antigua.
+    core::RegistroLectura cabeza;
+    uint8_t bruto[core::TAM_REGISTRO];
+    TEST_ASSERT_TRUE(cola.leerCabeza(cabeza, bruto) == EstadoCabeza::Ok);
+    TEST_ASSERT_EQUAL_UINT32(1, cabeza.seqNo);
+    TEST_ASSERT_EQUAL_UINT32(10, cola.pendientes());
+}
+
+/// SAT r1: la cola se saturó por bytes libres (29 989, no 30 000). El
+/// sintético rechazado por la reserva tampoco cuenta.
+void test_llenado_banco_saturado_por_bytes_no_cuenta_sinteticos(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ConfigCola c = config(5, 10);
+    c.reservaBytesLibres = 1000;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    a.libres = 500;  // por debajo de la reserva
+    std::vector<core::RegistroLectura> lote;
+    for (uint32_t i = 1; i <= 3; ++i) lote.push_back(lectura(i));
+    size_t guardados = 0;
+    TEST_ASSERT_TRUE(cola.guardarLote(lote.data(), lote.size(), guardados, core::ContarPerdidas::No) ==
+                     ResultadoGuardado::SaturadoNoAlmacenado);
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)guardados);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.perdidas().total);
+    TEST_ASSERT_EQUAL_INT(0, p.escrituras);
+
+    // La lectura real con el siguiente seq_no sí cuenta, una vez.
+    TEST_ASSERT_TRUE(cola.guardar(lectura(core::ultimoSeqBanco(0, 0) + 1)) ==
+                     ResultadoGuardado::SaturadoNoAlmacenado);
+    TEST_ASSERT_EQUAL_UINT32(1, cola.perdidas().total);
+    TEST_ASSERT_EQUAL_UINT32(1, cola.perdidas().desdeSeq);
+}
+
+/// Por defecto `guardarLote` cuenta (lecturas reales): no cambia su contrato.
+void test_guardar_lote_por_defecto_cuenta_la_perdida(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ColaLecturas cola(a, p, config(5, 1));
+    cola.montar();
+    std::vector<core::RegistroLectura> lote;
+    for (uint32_t s = 1; s <= 7; ++s) lote.push_back(lectura(s));
+    size_t guardados = 0;
+    cola.guardarLote(lote.data(), lote.size(), guardados);
+    TEST_ASSERT_EQUAL_UINT32(5, (uint32_t)guardados);
+    TEST_ASSERT_EQUAL_UINT32(1, cola.perdidas().total);  // se detiene en el primer fallo
+    TEST_ASSERT_EQUAL_UINT32(6, cola.perdidas().desdeSeq);
+}
+
 // ── HU-48: extremos de los pendientes (para pendientes_desde/hasta) ──────
 
 void test_extremos_de_los_pendientes_entre_segmentos(void) {
@@ -1143,6 +1227,9 @@ void run_tests_cola(void) {
     RUN_TEST(test_cuarentena_conserva_el_sello_con_que_salio_el_rechazado);
     RUN_TEST(test_guardar_lote_escribe_una_vez_por_segmento_y_equivale_a_guardar);
     RUN_TEST(test_guardar_lote_con_la_cola_llena_guarda_lo_que_cabe);
+    RUN_TEST(test_llenado_banco_no_cuenta_sinteticos_y_cada_perdida_real_una_vez);
+    RUN_TEST(test_llenado_banco_saturado_por_bytes_no_cuenta_sinteticos);
+    RUN_TEST(test_guardar_lote_por_defecto_cuenta_la_perdida);
     RUN_TEST(test_particiones_alojan_la_capacidad_nominal);
     RUN_TEST(test_el_cerrojo_no_se_sostiene_durante_el_envio);
     RUN_TEST(test_fifo_estricto_entre_segmentos);
