@@ -81,6 +81,9 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   la capacidad para lecturas nuevas (p. ej. dejarlos en su segmento sin liberarlo, 40 B cada uno), o
   distinguir un rechazo sistemático (equipo dado de baja con `rejected` en vez de `revoked`) para
   retener el backlog sin enviarlo. El firmware hoy prioriza las lecturas nuevas de la cadena de frío.
+  Desde la revisión adversarial del 29/11/2026 un `rejected` solo manda a cuarentena si trae la huella
+  de lo que el nodo publicó (IOT-008, `core::resultadoDeAck`); uno ajeno o falsificado se reintenta y
+  no puede vaciar la FIFO hacia el descarte. Un rechazo legítimo y sistemático del backend sí puede.
 
 ## ADR-03 · Saturación: preservar lo antiguo, contar lo nuevo
 
@@ -283,6 +286,18 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   todo exige confirmar la imagen sin conexión con el broker o no ofrecer la versión anterior como respaldo;
   **pendiente de decisión** (afecta a la garantía de vuelta atrás de IOT-004). (3) Mientras dure la prórroga
   el despliegue queda `enviado` en el backend. Hoy no es explotable: el nodo de campo no tiene OTA activa.
+  (4) Solo cuenta como retenido el tiempo hasta la última vuelta de taskRed vista sin hora
+  (`EsperaHoraCertificado::retenidoTotalMs`): si el WiFi cae y deja de intentarse el CONNECT, el plazo
+  vuelve a correr y la imagen se revierte (revisión adversarial del 29/11/2026). (5) La prórroga **no
+  tiene tope absoluto**: una imagen nueva cuya propia ruta de hora está rota (servidores NTP mal
+  configurados en esa build, un fallo en `reintentarSNTP`, `epochAhora` que nunca da hora) captura, no
+  conecta nunca y no se revierte sola; sin MQTT tampoco recibe otra OTA. Solo sale con un reinicio
+  (corte de energía, watchdog o `reiniciar` por consola), que vuelve a la anterior, y el despliegue queda
+  `enviado` para siempre (el backend no lo caduca). El nodo no puede distinguir ese caso de un local sin
+  NTP. **Pendiente de decisión del equipo:** un tope absoluto de prórroga (p. ej. 24 h o N × 15 min)
+  tras el cual se revierte registrando el motivo, sabiendo que en un local sin NTP eso vuelve a la
+  versión que conecta sin comprobar la vigencia del certificado; o caducar en el backend los
+  despliegues `enviado` y mostrarlo en el frontend; o ambas. El firmware hoy prorroga sin límite.
 - **Resultado.** Solo el nodo cierra el despliegue en el backend (`ota_confirmada`, `ota_fallida`,
   `ota_rechazada`, `ota_revertida`).
 - **Verificado.** Pruebas nativas de la orden, versiones, SHA-256 por partes (vectores FIPS) y decisión de
