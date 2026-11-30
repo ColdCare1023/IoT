@@ -215,9 +215,28 @@ bool BufferLittleFS::PerdidasNVS::guardar(const core::EstadoPerdidas& e) {
 // BufferLittleFS
 // =========================================================================
 
+// =========================================================================
+// Sello de hora del primer envío (HU-11 esc. 2)
+// =========================================================================
+
+bool BufferLittleFS::SelloLittleFS::cargar(uint8_t datos[core::TAM_SELLO_ENVIO]) {
+    xSemaphoreTakeRecursive(_m, portMAX_DELAY);
+    const bool ok = _almacen.leerMeta("sello", datos, core::TAM_SELLO_ENVIO);
+    xSemaphoreGiveRecursive(_m);
+    return ok;
+}
+
+bool BufferLittleFS::SelloLittleFS::guardar(const uint8_t datos[core::TAM_SELLO_ENVIO]) {
+    xSemaphoreTakeRecursive(_m, portMAX_DELAY);
+    const bool ok = _almacen.escribirMeta("sello", datos, core::TAM_SELLO_ENVIO);
+    xSemaphoreGiveRecursive(_m);
+    return ok;
+}
+
 BufferLittleFS::BufferLittleFS()
     : _mutex(xSemaphoreCreateRecursiveMutex()),
       _cerrojo(_mutex),
+      _sello(_mutex, _almacen),
       _cola(_almacen, _perdidas, configCola()) {}
 
 bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe) {

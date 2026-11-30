@@ -62,8 +62,20 @@ bool validarRegistro(const RegistroLectura& r, std::string& motivo) {
     return true;
 }
 
+SelloTiempo sellarTiempo(const RegistroLectura& r, const BaseTiempo& base) {
+    SelloTiempo s;
+    const uint32_t epochCaptura = r.tiene(BANDERA_TIEMPO_SNTP) ? r.capturadoEpoch : 0;
+    s.calidad = resolverTiempo(epochCaptura, r.bootId, r.uptimeS, base, s.epoch);
+    return s;
+}
+
 std::string serializarTelemetria(const RegistroLectura& r, const std::string& deviceId,
                                  const BaseTiempo& base, size_t maxBytes) {
+    return serializarTelemetria(r, deviceId, sellarTiempo(r, base), maxBytes);
+}
+
+std::string serializarTelemetria(const RegistroLectura& r, const std::string& deviceId,
+                                 const SelloTiempo& sello, size_t maxBytes) {
     std::string motivo;
     if (!deviceIdValido(deviceId) || !validarRegistro(r, motivo)) return std::string();
 
@@ -73,15 +85,12 @@ std::string serializarTelemetria(const RegistroLectura& r, const std::string& de
     o.sinSigno("boot_id", r.bootId);
     o.sinSigno("seq_no", r.seqNo);
 
-    uint32_t epoch = 0;
-    const uint32_t epochCaptura = r.tiene(BANDERA_TIEMPO_SNTP) ? r.capturadoEpoch : 0;
-    const CalidadTiempo calidad = resolverTiempo(epochCaptura, r.bootId, r.uptimeS, base, epoch);
-    if (calidad == CalidadTiempo::SinSincronizar) {
+    if (sello.calidad == CalidadTiempo::SinSincronizar) {
         o.nulo("captured_at");
     } else {
-        o.cadena("captured_at", formatearISO8601(epoch));
+        o.cadena("captured_at", formatearISO8601(sello.epoch));
     }
-    o.cadena("time_quality", nombreCalidadTiempo(calidad));
+    o.cadena("time_quality", nombreCalidadTiempo(sello.calidad));
     o.sinSigno("uptime_s", r.uptimeS);
 
     // ── DS18B20 (sonda interior) ──────────────────────────────────────────

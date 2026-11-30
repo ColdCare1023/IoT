@@ -53,7 +53,7 @@ y `.../ota`. Solo la cuenta del backend publica en `farmacias/+/ack` y `farmacia
 | `boot_id` | uint32 | Se incrementa en cada arranque (NVS). |
 | `seq_no` | uint32 ≥ 1 | Monótono dentro del `boot_id`. **Clave de idempotencia: `device_id + boot_id + seq_no`** (HU-11). Un salto de `seq_no` = muestra no almacenada (ver evento `buffer_saturado`). |
 | `captured_at` | ISO 8601 UTC \| `null` | Hora de **captura** (no de envío). `null` si no hay hora confiable. |
-| `time_quality` | `sntp_synced` \| `sntp_backfilled` \| `unsynced` | `backfilled`: capturada sin hora y fechada después con el uptime del mismo arranque. |
+| `time_quality` | `sntp_synced` \| `sntp_backfilled` \| `unsynced` | `backfilled`: capturada sin hora y fechada después con el uptime del mismo arranque. HU-11 esc. 2: `captured_at` y `time_quality` se fijan en el **primer envío** (`/tt/sello.bin`) y todos los reintentos del mismo `(boot_id, seq_no)` publican los mismos bytes, también tras un reinicio; una lectura que salió `unsynced` no se retrofecha después. |
 | `uptime_s` | uint32 | Siempre presente; permite re-fechar lecturas `unsynced`. |
 | `temp_ds18b20` | float \| `null` | **Temperatura interna** (la de la regla 2–8 °C). `null` ⇔ `ds18b20_status = "SENSOR_FAULT"`. |
 | `ds18b20_fault` | `null` \| `no_response` \| `crc_error` \| `timeout` \| `implausible` \| `power_on_reset` | Evidencia del motivo (HU-01 esc. 2). |

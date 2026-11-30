@@ -6,6 +6,7 @@
 #include <freertos/semphr.h>
 
 #include "../core/ColaLecturas.h"
+#include "../core/SelloEnvio.h"
 
 /**
  * Buffer offline sobre LittleFS (HU-06/HU-07).
@@ -64,6 +65,10 @@ public:
     bool consumirAvisoOcupacion(uint8_t& pct);
     bool consumirAvisoPerdidas(core::EstadoPerdidas& estado);
 
+    /// HU-11 esc. 2: persistencia del sello de hora del primer envío
+    /// (/tt/sello.bin), con el mismo mutex que la cola.
+    core::PersistenciaSello& persistenciaSello() { return _sello; }
+
 private:
     class AlmacenLittleFS : public core::AlmacenSegmentos {
     public:
@@ -96,10 +101,22 @@ private:
         SemaphoreHandle_t _m;
     };
 
+    class SelloLittleFS : public core::PersistenciaSello {
+    public:
+        SelloLittleFS(SemaphoreHandle_t m, AlmacenLittleFS& almacen) : _m(m), _almacen(almacen) {}
+        bool cargar(uint8_t datos[core::TAM_SELLO_ENVIO]) override;
+        bool guardar(const uint8_t datos[core::TAM_SELLO_ENVIO]) override;
+
+    private:
+        SemaphoreHandle_t _m;
+        AlmacenLittleFS& _almacen;
+    };
+
     SemaphoreHandle_t _mutex;
     CerrojoFreeRTOS _cerrojo;
     AlmacenLittleFS _almacen;
     PerdidasNVS _perdidas;
+    SelloLittleFS _sello;
     core::ColaLecturas _cola;
 };
 

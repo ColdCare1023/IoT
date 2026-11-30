@@ -6,8 +6,8 @@
 #include "../system/Reloj.h"
 #include "../system/Watchdog.h"
 
-TransmisorMQTT::TransmisorMQTT(MQTTManager& mqtt, const String& deviceId)
-    : _mqtt(mqtt), _deviceId(deviceId.c_str()) {}
+TransmisorMQTT::TransmisorMQTT(MQTTManager& mqtt, const String& deviceId, core::PersistenciaSello& sello)
+    : _mqtt(mqtt), _deviceId(deviceId.c_str()), _sello(sello) {}
 
 core::ResultadoEnvio TransmisorMQTT::_desdeAck(const core::RegistroLectura& r, core::EstadoAck estado,
                                                const std::string& huella, const std::string& motivo) {
@@ -35,7 +35,14 @@ core::ResultadoEnvio TransmisorMQTT::enviar(const core::RegistroLectura& r) {
         return _desdeAck(r, estado, huella, motivo);
     }
 
-    const std::string json = core::serializarTelemetria(r, _deviceId, baseTiempo());
+    // HU-11 esc. 2: la hora se fija en el primer envío (y se guarda antes de
+    // publicar); los reintentos, también tras un reinicio, salen idénticos.
+    const uint32_t erroresSello = _sello.erroresPersistencia();
+    const std::string json = core::serializarTelemetria(r, _deviceId, _sello.obtener(r, baseTiempo()));
+    if (_sello.erroresPersistencia() != erroresSello) {
+        LOG_E("Tx", "No se pudo guardar el sello de hora de boot=%lu seq=%lu: tras un reinicio podria "
+                    "reenviarse con otra hora.", (unsigned long)r.bootId, (unsigned long)r.seqNo);
+    }
     if (json.empty()) {
         core::validarRegistro(r, motivo);
         if (motivo.empty()) motivo = "payload_excede_tamano";  // válido pero > 768 B

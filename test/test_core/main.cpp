@@ -30,6 +30,7 @@ void run_tests_bitacora_puerta(void);
 void run_tests_bus_i2c(void);
 void run_tests_estado_nodo(void);
 void run_tests_certificado(void);
+void run_tests_sello_envio(void);
 
 int main(int, char**) {
     UNITY_BEGIN();
@@ -54,5 +55,6 @@ int main(int, char**) {
     run_tests_bus_i2c();
     run_tests_estado_nodo();
     run_tests_certificado();
+    run_tests_sello_envio();
     return UNITY_END();
 }

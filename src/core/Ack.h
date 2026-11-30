@@ -65,10 +65,11 @@ inline bool ackAutorizaLiberar(EstadoAck estado) {
 bool huellaValida(const std::string& huella);
 
 /**
- * IOT-008: huellas de los JSON publicados por (boot_id, seq_no). Un mismo
- * registro puede reenviarse con otra base de tiempo (p. ej. tras sincronizar
- * SNTP), así que se aceptan todas las versiones que el nodo envió; un acuse
- * que no corresponde a ninguna no libera nada.
+ * IOT-008: huellas de los JSON publicados por (boot_id, seq_no). Desde HU-11
+ * esc. 2 un reintento publica los mismos bytes (la hora se fija en el primer
+ * envío, `core::SelloEnvio`), así que normalmente hay una sola versión; se
+ * siguen aceptando todas las que el nodo envió (p. ej. si no pudo guardar el
+ * sello y reinició). Un acuse que no corresponde a ninguna no libera nada.
  */
 class MemoriaEnvios {
 public:

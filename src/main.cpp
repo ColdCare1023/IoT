@@ -1057,7 +1057,7 @@ static void atenderOrdenOTA() {
 
 static void taskRed(void*) {
     suscribirTareaAlWatchdog("Red");
-    static TransmisorMQTT transmisor(mqtt, g_config.deviceId);
+    static TransmisorMQTT transmisor(mqtt, g_config.deviceId, buffer.persistenciaSello());
     core::Backoff backoffDrenaje(DRENAJE_REINTENTO_BASE_MS, DRENAJE_REINTENTO_MAX_MS, 2);
     uint32_t ultimoDrenajeMs = 0;
     bool drenajeEnEspera = false;
