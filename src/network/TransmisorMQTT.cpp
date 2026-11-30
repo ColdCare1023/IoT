@@ -10,11 +10,16 @@ TransmisorMQTT::TransmisorMQTT(MQTTManager& mqtt, const String& deviceId)
     : _mqtt(mqtt), _deviceId(deviceId.c_str()) {}
 
 core::ResultadoEnvio TransmisorMQTT::_desdeAck(const core::RegistroLectura& r, core::EstadoAck estado,
-                                               const std::string& huella) {
+                                               const std::string& huella, const std::string& motivo) {
     const bool coincide = _envios.coincide(r.bootId, r.seqNo, huella);
     const core::ResultadoEnvio resultado = core::resultadoDeAck(estado, coincide);
+    // HU-07 esc. 1: el motivo del backend viaja a la cuarentena con el registro.
+    if (resultado == core::ResultadoEnvio::Rechazado) {
+        _motivoRechazo = motivo.empty() ? std::string("rejected") : motivo;
+    }
     if (core::ackAutorizaLiberar(estado) && !coincide) {
         _acksConHuellaAjena++;
+        _motivoRechazo = "huella_ajena";  // IOT-008
         LOG_E("Tx", "Acuse boot=%lu seq=%lu con huella que no corresponde a lo publicado: a cuarentena "
                     "(no se borra).", (unsigned long)r.bootId, (unsigned long)r.seqNo);
     }
@@ -23,18 +28,20 @@ core::ResultadoEnvio TransmisorMQTT::_desdeAck(const core::RegistroLectura& r, c
 
 core::ResultadoEnvio TransmisorMQTT::enviar(const core::RegistroLectura& r) {
     core::EstadoAck estado;
-    std::string huella;
-    if (_mqtt.acks().buscar(r.bootId, r.seqNo, estado, huella)) {
+    std::string huella, motivo;
+    _motivoRechazo.clear();
+    if (_mqtt.acks().buscar(r.bootId, r.seqNo, estado, huella, motivo)) {
         _mqtt.acks().olvidar(r.bootId, r.seqNo);
-        return _desdeAck(r, estado, huella);
+        return _desdeAck(r, estado, huella, motivo);
     }
 
     const std::string json = core::serializarTelemetria(r, _deviceId, baseTiempo());
     if (json.empty()) {
-        std::string motivo;
         core::validarRegistro(r, motivo);
+        if (motivo.empty()) motivo = "payload_excede_tamano";  // válido pero > 768 B
         LOG_E("Tx", "Registro boot=%lu seq=%lu no cumple el contrato (%s): a cuarentena.",
               (unsigned long)r.bootId, (unsigned long)r.seqNo, motivo.c_str());
+        _motivoRechazo = motivo;
         return core::ResultadoEnvio::Invalido;
     }
 
@@ -49,11 +56,11 @@ core::ResultadoEnvio TransmisorMQTT::enviar(const core::RegistroLectura& r) {
     }
 
     // PUBACK recibido = el BROKER tiene el mensaje. Todavía no se libera nada.
-    if (!_mqtt.esperarAck(r.bootId, r.seqNo, ACK_LOGICO_TIMEOUT_MS, estado, huella)) {
+    if (!_mqtt.esperarAck(r.bootId, r.seqNo, ACK_LOGICO_TIMEOUT_MS, estado, huella, motivo)) {
         _pubacksSinAck++;
         LOG_E("Tx", "PUBACK si, acuse logico no (boot=%lu seq=%lu): se conserva en LittleFS.",
               (unsigned long)r.bootId, (unsigned long)r.seqNo);
         return core::ResultadoEnvio::Fallo;
     }
-    return _desdeAck(r, estado, huella);
+    return _desdeAck(r, estado, huella, motivo);
 }

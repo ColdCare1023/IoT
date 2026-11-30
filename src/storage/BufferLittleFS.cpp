@@ -9,7 +9,10 @@
 
 static const char* const DIR_BASE = "/tt";
 static const char* const DIR_COLA = "/tt/q";
-static const char* const RUTA_CUARENTENA = "/tt/cuarentena.bin";
+// HU-07 esc. 1: entradas v2 (96 B, con el motivo del backend). La v1 (44 B)
+// de un firmware previo queda intacta en su archivo y se exporta igual.
+static const char* const RUTA_CUARENTENA = "/tt/cuarentena2.bin";
+static const char* const RUTA_CUARENTENA_V1 = "/tt/cuarentena.bin";
 
 static core::ConfigCola configCola() {
     core::ConfigCola c;
@@ -18,6 +21,7 @@ static core::ConfigCola configCola() {
     c.umbralAvisoPct = BUFFER_UMBRAL_AVISO_PCT;
     c.umbralRearmePct = BUFFER_UMBRAL_REARME_PCT;
     c.maxRegistrosCuarentena = BUFFER_MAX_CUARENTENA;
+    c.maxRegistrosDesbordeCuarentena = BUFFER_MAX_DESBORDE_CUARENTENA;
     c.reservaBytesLibres = BUFFER_RESERVA_BYTES;
     return c;
 }
@@ -127,6 +131,14 @@ size_t BufferLittleFS::AlmacenLittleFS::anexarCuarentena(const uint8_t* datos, s
     return escritos;
 }
 
+bool BufferLittleFS::AlmacenLittleFS::leerCuarentena(size_t desplazamiento, uint8_t* datos, size_t longitud) {
+    File f = LittleFS.open(RUTA_CUARENTENA, "r");
+    if (!f) return false;
+    const bool ok = f.seek(desplazamiento) && f.read(datos, longitud) == longitud;
+    f.close();
+    return ok;
+}
+
 size_t BufferLittleFS::AlmacenLittleFS::bytesLibres() {
     const size_t total = LittleFS.totalBytes();
     const size_t usados = LittleFS.usedBytes();
@@ -144,14 +156,25 @@ static uint32_t leerU32(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+// PER2 (60 B) = PER1 (44 B) + descartes de cuarentena (HU-07 esc. 1). Un
+// PER1 de un firmware previo se sigue leyendo, con los descartes en cero.
 bool BufferLittleFS::PerdidasNVS::cargar(core::EstadoPerdidas& e) {
-    uint8_t b[44];
+    uint8_t b[60];
     Preferences nvs;
     if (!nvs.begin(NVS_NAMESPACE, true)) return false;
     const size_t n = nvs.getBytes("perdidas", b, sizeof(b));
     nvs.end();
-    if (n != sizeof(b) || b[0] != 'P' || b[1] != 'E' || b[2] != 'R' || b[3] != '1') return false;
-    if (core::crc32(b, 40) != leerU32(&b[40])) return false;
+    if (n < 44 || b[0] != 'P' || b[1] != 'E' || b[2] != 'R') return false;
+    const bool v2 = n == 60 && b[3] == '2' && core::crc32(b, 56) == leerU32(&b[56]);
+    const bool v1 = n == 44 && b[3] == '1' && core::crc32(b, 40) == leerU32(&b[40]);
+    if (!v1 && !v2) return false;
+    e = core::EstadoPerdidas();
+    if (v2) {
+        e.cuarentenaDescartados = leerU32(&b[40]);
+        e.descarteBoot = leerU32(&b[44]);
+        e.descarteSeq = leerU32(&b[48]);
+        e.descarteMotivo = (uint8_t)leerU32(&b[52]);
+    }
     e.total = leerU32(&b[4]);
     e.episodio = leerU32(&b[8]);
     e.episodioAbierto = leerU32(&b[12]) != 0;
@@ -165,8 +188,8 @@ bool BufferLittleFS::PerdidasNVS::cargar(core::EstadoPerdidas& e) {
 }
 
 bool BufferLittleFS::PerdidasNVS::guardar(const core::EstadoPerdidas& e) {
-    uint8_t b[44];
-    b[0] = 'P'; b[1] = 'E'; b[2] = 'R'; b[3] = '1';
+    uint8_t b[60];
+    b[0] = 'P'; b[1] = 'E'; b[2] = 'R'; b[3] = '2';
     ponerU32(&b[4], e.total);
     ponerU32(&b[8], e.episodio);
     ponerU32(&b[12], e.episodioAbierto ? 1u : 0u);
@@ -176,7 +199,11 @@ bool BufferLittleFS::PerdidasNVS::guardar(const core::EstadoPerdidas& e) {
     ponerU32(&b[28], e.hastaBoot);
     ponerU32(&b[32], e.hastaSeq);
     ponerU32(&b[36], e.hastaEpoch);
-    ponerU32(&b[40], core::crc32(b, 40));
+    ponerU32(&b[40], e.cuarentenaDescartados);
+    ponerU32(&b[44], e.descarteBoot);
+    ponerU32(&b[48], e.descarteSeq);
+    ponerU32(&b[52], e.descarteMotivo);
+    ponerU32(&b[56], core::crc32(b, 56));
     Preferences nvs;
     if (!nvs.begin(NVS_NAMESPACE, false)) return false;
     const bool ok = nvs.putBytes("perdidas", b, sizeof(b)) == sizeof(b);
@@ -251,6 +278,42 @@ core::ResumenDrenaje BufferLittleFS::drenar(core::Transmisor& transmisor, int ma
     return core::drenar(_cola, transmisor, maxPorCiclo, &_cerrojo);
 }
 
+uint32_t BufferLittleFS::exportarCuarentena(void (*linea)(const std::string&)) {
+    // El mutex se toma por entrada: exportar 500 entradas por la consola no
+    // puede frenar la captura.
+    uint32_t total = 0;
+    xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+    const uint32_t n = _cola.entradasCuarentena();
+    xSemaphoreGiveRecursive(_mutex);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+        xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+        const bool ok = _cola.leerEntradaCuarentena(i, entrada);
+        xSemaphoreGiveRecursive(_mutex);
+        if (!ok) break;
+        linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        ++total;
+    }
+    // Cuarentena v1 de un firmware previo: solo lectura, nunca se reescribe.
+    for (uint32_t i = 0;; ++i) {
+        uint8_t entrada[core::TAM_ENTRADA_CUARENTENA_V1];
+        xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+        bool ok = false;
+        if (LittleFS.exists(RUTA_CUARENTENA_V1)) {
+            File f = LittleFS.open(RUTA_CUARENTENA_V1, "r");
+            if (f) {
+                ok = f.seek((size_t)i * sizeof(entrada)) && f.read(entrada, sizeof(entrada)) == sizeof(entrada);
+                f.close();
+            }
+        }
+        xSemaphoreGiveRecursive(_mutex);
+        if (!ok) break;
+        linea(core::exportarEntradaCuarentena(i, entrada, sizeof(entrada)));
+        ++total;
+    }
+    return total;
+}
+
 uint32_t BufferLittleFS::descartarPendientes(void (*entreTandas)()) {
     static constexpr uint32_t SEGMENTOS_POR_TANDA = 10;
     xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
@@ -286,6 +349,8 @@ uint8_t BufferLittleFS::ocupacionPct() { CON_MUTEX(_cola.ocupacionPct()); }
 uint32_t BufferLittleFS::capacidad() { CON_MUTEX(_cola.capacidadRegistros()); }
 uint32_t BufferLittleFS::cuarentenados() { CON_MUTEX(_cola.cuarentenados()); }
 uint32_t BufferLittleFS::cuarentenaDesbordada() { CON_MUTEX(_cola.cuarentenaDesbordada()); }
+uint32_t BufferLittleFS::entradasCuarentena() { CON_MUTEX(_cola.entradasCuarentena()); }
+uint32_t BufferLittleFS::cuarentenaEnDesborde() { CON_MUTEX(_cola.cuarentenaEnDesborde()); }
 uint32_t BufferLittleFS::erroresEscritura() { CON_MUTEX(_cola.erroresEscritura()); }
 core::EstadoPerdidas BufferLittleFS::perdidas() { CON_MUTEX(_cola.perdidas()); }
 size_t BufferLittleFS::bytesLibres() { CON_MUTEX(_almacen.bytesLibres()); }

@@ -545,7 +545,7 @@ static void atenderConsola() {
         if (verbo == "ayuda" || verbo == "help") {
             Serial.println("Comandos: estado | rssi | nvs set <clave> <valor> | nvs borrar <clave> | "
                            "tls csr [nueva] | tls certificado <base64_der> | tls borrar | "
-                           "reiniciar | desbloquear <clave_servicio> | bloquear"
+                           "reiniciar | desbloquear <clave_servicio> | bloquear | cuarentena"
 #if MODO_DEMO
                            " | demo excursion <temp_C> <n_lecturas>"
 #endif
@@ -582,6 +582,17 @@ static void atenderConsola() {
             atenderComandoTls(resto);
         } else if (verbo == "estado") {
             imprimirEstado();
+        } else if (verbo == "cuarentena") {
+            // HU-07 esc. 1: exporta la cuarentena (una línea JSON por entrada).
+            Serial.printf("[CUARENTENA] entradas=%lu en_desborde=%lu descartadas_sin_espacio=%lu\n",
+                          (unsigned long)buffer.entradasCuarentena(), (unsigned long)buffer.cuarentenaEnDesborde(),
+                          (unsigned long)buffer.cuarentenaDesbordada());
+            const uint32_t n = buffer.exportarCuarentena([](const std::string& l) {
+                Serial.print("[CUARENTENA] ");
+                Serial.println(l.c_str());
+                alimentarWatchdog();
+            });
+            Serial.printf("[CUARENTENA] fin: %lu linea(s).\n", (unsigned long)n);
         } else if (verbo == "rssi") {
             imprimirRssi();
         } else if (verbo == "reiniciar") {
@@ -1163,22 +1174,38 @@ static void taskRed(void*) {
                 d.sinSigno("rechazados_backend", (uint32_t)r.rechazados);
                 d.sinSigno("invalidos", (uint32_t)r.invalidos);
                 d.sinSigno("cuarentena_total", buffer.cuarentenados());
+                d.sinSigno("cuarentena_entradas", buffer.entradasCuarentena());
+                d.sinSigno("cuarentena_en_desborde", buffer.cuarentenaEnDesborde());
                 d.sinSigno("cuarentena_desbordada", buffer.cuarentenaDesbordada());
+                // HU-07 esc. 1: límite físico alcanzado; la evidencia persistente
+                // (total e identidad del último) va también en estado_nodo.
+                d.sinSigno("descartados_sin_espacio", (uint32_t)r.descartadosSinEspacio);
+                if (r.descartadosSinEspacio > 0) {
+                    const core::EstadoPerdidas p = buffer.perdidas();
+                    d.sinSigno("ultimo_descartado_boot_id", p.descarteBoot);
+                    d.sinSigno("ultimo_descartado_seq_no", p.descarteSeq);
+                    d.cadena("ultimo_descartado_motivo",
+                             core::nombreMotivoCuarentena((core::MotivoCuarentena)p.descarteMotivo));
+                    LOG_E("Red", "%d registro(s) sin espacio en cuarentena ni en su desborde: descartados "
+                                 "(total historico %lu).", r.descartadosSinEspacio,
+                          (unsigned long)buffer.cuarentenaDesbordada());
+                }
                 encolarEvento("registros_en_cuarentena", d.cerrar());
             }
-            // Cuarentena llena con el backend rechazando: el drenaje queda
-            // retenido. Se avisa una vez por episodio, no en cada reintento.
+            // HU-07 esc. 1: cuarentena nominal llena → desborde; la FIFO sigue.
+            // Se avisa una vez por episodio, no en cada drenaje.
             static bool avisadaCuarentenaLlena = false;
             if (r.cuarentenaLlena && !avisadaCuarentenaLlena) {
                 core::ObjetoJSON d;
-                d.sinSigno("cuarentena_total", buffer.cuarentenados());
+                d.sinSigno("cuarentena_entradas", buffer.entradasCuarentena());
+                d.sinSigno("cuarentena_en_desborde", buffer.cuarentenaEnDesborde());
                 d.sinSigno("cuarentena_desbordada", buffer.cuarentenaDesbordada());
                 d.sinSigno("pendientes", buffer.pendientes());
-                d.booleano("drenaje_retenido", true);
+                d.booleano("cuarentena_llena", true);
                 encolarEvento("registros_en_cuarentena", d.cerrar());
-                LOG_E("Red", "Cuarentena llena y el backend rechaza: drenaje retenido, nada se descarta.");
+                LOG_E("Red", "Cuarentena llena: lo siguiente va al desborde; la FIFO no se detiene.");
             }
-            avisadaCuarentenaLlena = r.cuarentenaLlena;
+            if (r.corruptos + r.rechazados + r.invalidos > 0) avisadaCuarentenaLlena = r.cuarentenaLlena;
             if (r.confirmados > 0) {
                 LOG_I("Red", "%d lectura(s) con acuse logico; quedan %lu.", r.confirmados,
                       (unsigned long)buffer.pendientes());

@@ -25,6 +25,8 @@ class TransmisorMQTT : public core::Transmisor {
 public:
     TransmisorMQTT(MQTTManager& mqtt, const String& deviceId);
     core::ResultadoEnvio enviar(const core::RegistroLectura& registro) override;
+    /// HU-07 esc. 1: motivo del backend (o del validador) del último rechazo.
+    std::string motivoRechazo() const override { return _motivoRechazo; }
 
     uint32_t pubacksSinAck() const { return _pubacksSinAck; }
 
@@ -32,12 +34,13 @@ public:
 
 private:
     core::ResultadoEnvio _desdeAck(const core::RegistroLectura& r, core::EstadoAck estado,
-                                   const std::string& huella);
+                                   const std::string& huella, const std::string& motivo);
     MQTTManager& _mqtt;
     std::string _deviceId;
     core::MemoriaEnvios _envios;  ///< IOT-008: huellas de lo publicado
     uint32_t _pubacksSinAck = 0;
     uint32_t _acksConHuellaAjena = 0;
+    std::string _motivoRechazo;
 };
 
 #endif  // TRANSMISOR_MQTT_H

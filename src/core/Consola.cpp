@@ -5,8 +5,9 @@
 namespace core {
 
 bool comandoModifica(const std::string& verbo) {
+    // HU-07 esc. 1: `cuarentena` solo lista/exporta las entradas.
     return !(verbo == "estado" || verbo == "rssi" || verbo == "ayuda" || verbo == "help" ||
-             verbo == "desbloquear" || verbo == "bloquear");
+             verbo == "desbloquear" || verbo == "bloquear" || verbo == "cuarentena");
 }
 
 bool claveServicioAceptable(const std::string& clave) {

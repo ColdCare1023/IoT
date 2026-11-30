@@ -206,12 +206,12 @@ MQTTManager::Publicacion MQTTManager::publicar(const String& topico, const std::
 }
 
 bool MQTTManager::esperarAck(uint32_t bootId, uint32_t seqNo, uint32_t timeoutMs,
-                             core::EstadoAck& estado, std::string& huella) {
+                             core::EstadoAck& estado, std::string& huella, std::string& motivo) {
     const uint32_t inicio = millis();
     for (;;) {
         // Puede haber llegado ya durante el publish() (lwmqtt procesa
         // entrantes mientras espera el PUBACK).
-        if (_acks.buscar(bootId, seqNo, estado, huella)) {
+        if (_acks.buscar(bootId, seqNo, estado, huella, motivo)) {
             _acks.olvidar(bootId, seqNo);
             return true;
         }
@@ -284,5 +284,5 @@ void MQTTManager::_alRecibir(String& topico, String& payload) {
         _acksIgnorados++;  // un acuse ambiguo o ajeno nunca libera nada
         return;
     }
-    _acks.anotar(ack.bootId, ack.seqNo, ack.estado, ack.contenidoSha256);
+    _acks.anotar(ack.bootId, ack.seqNo, ack.estado, ack.contenidoSha256, ack.motivo);
 }

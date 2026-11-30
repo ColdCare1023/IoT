@@ -139,7 +139,7 @@ sigue reteniendo. El nonce caduca a los 10 min y sirve una vez; el backend lo re
 | `lwt_offline` | *(sin `detail` ni hora; lo publica el broker. Lleva `boot_id` de la sesión: el backend ignora un LWT con `boot_id` menor que el del último `online`)* | HU-13 esc. 1 |
 | `buffer_80` | `ocupacion_pct`, `pendientes`, `capacidad` | HU-06 |
 | `buffer_saturado` | `perdidas_total`, `perdidas_episodio`, `episodio_abierto`, `desde_boot_id`, `desde_seq_no`, `desde`, `hasta_boot_id`, `hasta_seq_no`, `hasta`, `causa` | HU-06 esc. 3, HU-48 esc. 2 |
-| `registros_en_cuarentena` | `corruptos`, `rechazados_backend`, `invalidos`, `cuarentena_total` | HU-06 esc. 2 |
+| `registros_en_cuarentena` | `corruptos`, `rechazados_backend`, `invalidos`, `cuarentena_total`; desde HU-07 esc. 1 también `cuarentena_entradas`, `cuarentena_en_desborde`, `cuarentena_desbordada` (histórico de descartados sin espacio), `descartados_sin_espacio` y, si hubo, `ultimo_descartado_boot_id`, `ultimo_descartado_seq_no`, `ultimo_descartado_motivo`. Un aviso por arranque con `cuarentena_llena: true` al pasar al desborde | HU-06 esc. 2, HU-07 esc. 1 |
 | `wifi_reconexion_prolongada` | `intentos_fallidos` (Wi-Fi y broker, en todo el episodio), `duracion_s` (desde el inicio del episodio; null si empezó y terminó en arranques distintos sin hora), `umbral_intentos`; desde la v1.2.1 también `desde`, `hasta` (ISO 8601 o null), `reinicios` (reinicios del nodo con el episodio abierto) y `etapa` (`wifi`/`broker`). Se publica al volver la sesión si el episodio llegó al umbral o hubo reinicios en medio. El episodio se guarda en NVS: sobrevive a un reinicio por watchdog | HU-08 esc. 3 |
 | `credencial_rotada` | — | HU-44 esc. 2 |
 | `prueba_posesion` | `nonce`, `hmac` (respuesta al desafío de 2.1) | HU-44 |

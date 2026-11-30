@@ -143,6 +143,10 @@
 #define BUFFER_UMBRAL_AVISO_PCT       80
 #define BUFFER_UMBRAL_REARME_PCT      70
 #define BUFFER_MAX_CUARENTENA         250
+// HU-07 esc. 1: desborde acotado de la cuarentena (250 × 96 B más). Nominal +
+// desborde = 48 000 B, que salen de la holgura de la partición (ver
+// core::bytesMaximosCuarentena y partitions.csv).
+#define BUFFER_MAX_DESBORDE_CUARENTENA 250
 #define BUFFER_RESERVA_BYTES          (16 * 1024)
 #define DRENAJE_MAX_POR_CICLO         20
 

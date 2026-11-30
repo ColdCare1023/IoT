@@ -42,6 +42,12 @@ void test_solo_los_comandos_de_lectura_no_modifican(void) {
     TEST_ASSERT_TRUE(core::comandoModifica("desconocido"));
 }
 
+/// HU-07 esc. 1: `cuarentena` solo lista/exporta; con la consola bloqueada
+/// sigue disponible, como `estado`.
+void test_exportar_cuarentena_es_de_solo_lectura(void) {
+    TEST_ASSERT_FALSE(core::comandoModifica("cuarentena"));
+}
+
 void test_clave_de_servicio_se_guarda_como_huella(void) {
     const std::string huella = core::huellaClaveServicio("clave-de-servicio-01");
     TEST_ASSERT_EQUAL(64, huella.size());
@@ -98,6 +104,7 @@ void test_device_id_con_pendientes_solo_si_no_cambia_o_se_fuerza(void) {
 
 void run_tests_consola(void) {
     RUN_TEST(test_sha256_vectores_fips);
+    RUN_TEST(test_exportar_cuarentena_es_de_solo_lectura);
     RUN_TEST(test_sha256_cruza_el_limite_de_bloque);
     RUN_TEST(test_comparacion_en_tiempo_constante);
     RUN_TEST(test_solo_los_comandos_de_lectura_no_modifican);

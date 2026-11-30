@@ -21,9 +21,22 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
 - **Contexto.** Regla de oro: el `PUBACK` solo confirma recepción en el broker, no el `COMMIT`.
 - **Decisión.** Un registro solo se libera con `committed`/`duplicate` del backend para el mismo
   `(boot_id, seq_no)`. `rejected`, CRC inválido o payload inválido → copia íntegra a
-  `/tt/cuarentena.bin` con su motivo, y el FIFO continúa.
+  `/tt/cuarentena2.bin` con su motivo, y el FIFO continúa.
 - **Consecuencias.** Un registro malo no bloquea para siempre la cola, y nada desaparece sin copia.
-  La cuarentena tiene tope (250 registros); si se desborda se cuenta y se reporta.
+- **Revisión (HU-07 esc. 1, 29/11/2026).** Antes, con la cuarentena llena (250), un `rejected` detenía
+  el drenaje (la FIFO quedaba bloqueada) y un corrupto o inválido se descartaba contándolo solo en RAM.
+  Ahora la FIFO nunca se detiene por la cuarentena: llena la nominal (250), la entrada va a un desborde
+  acotado (250 más) que solo usa espacio con la reserva libre de 16 KB intacta; si tampoco cabe ahí
+  (límite físico) se descarta con evidencia persistente en NVS (`perdidas` PER2: total, `boot_id`,
+  `seq_no` y motivo del último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`,
+  `ultimo_descartado_*`). Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el
+  detalle del backend (el `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del
+  validador local. Nominal + desborde = 48 000 B, fuera de `bytesMinimosParticion` (sale de la
+  holgura de 192 KB). El comando de consola `cuarentena` (de solo lectura) la exporta, una línea JSON
+  por entrada, incluida la v1 (`/tt/cuarentena.bin`, 44 B) de un firmware previo, que no se toca.
+  **Pendiente de decisión del equipo:** con un rechazo sistemático (p. ej. un equipo dado de baja con
+  `rejected` en vez de `revoked`) el backlog entero pasaría a cuarentena y, agotado el desborde, se
+  descartaría con evidencia; si se prefiere retener en ese caso, hay que definir cómo distinguirlo.
 
 ## ADR-03 · Saturación: preservar lo antiguo, contar lo nuevo
 

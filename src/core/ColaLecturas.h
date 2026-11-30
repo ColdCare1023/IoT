@@ -20,7 +20,10 @@ namespace core {
  *   /tt/q/00000002.bin
  *   ...
  *   /tt/cursor.bin       próximo registro sin acuse lógico (+ CRC)
- *   /tt/cuarentena.bin   registros rechazados o corruptos (nunca se borran en silencio)
+ *   /tt/cuarentena2.bin  registros rechazados o corruptos con su motivo (nunca se
+ *                        borran en silencio). /tt/cuarentena.bin, si existe, es
+ *                        la cuarentena v1 de un firmware previo: se conserva
+ *                        intacta y se exporta igual.
  *
  * Solo se escribe al final del último segmento. Se libera un segmento
  * completo solo cuando TODOS sus registros recibieron acuse lógico (o fueron
@@ -37,6 +40,13 @@ namespace core {
  *    parcial (escritura interrumpida por un corte) se sella y se lee solo
  *    hasta el último registro completo. Un registro con CRC inválido no se
  *    publica: se copia a cuarentena con su motivo y la cola sigue.
+ *  - Cuarentena (HU-07 esc. 1): un rechazo del backend, un registro corrupto
+ *    o uno inválido se copian con su motivo (y el del backend) y la FIFO
+ *    SIEMPRE sigue. Llena la cuarentena nominal, se usa un desborde acotado
+ *    que solo ocupa espacio sobrante del sistema de archivos (exige la reserva
+ *    libre). Límite físico: si tampoco cabe ahí, el registro se descarta con
+ *    evidencia persistente en NVS (total y la identidad del último) y el
+ *    drenaje lo informa para el evento `registros_en_cuarentena`.
  *
  * El acceso real a LittleFS y la exclusión mutua entre núcleos viven en
  * `storage/BufferLittleFS`; esta clase se prueba en el host con un almacén
@@ -63,6 +73,8 @@ public:
     /// Cuarentena: archivo aparte de solo-anexar.
     virtual size_t tamanoCuarentena() = 0;
     virtual size_t anexarCuarentena(const uint8_t* datos, size_t longitud) = 0;
+    /// Lectura para exportarla (comando `cuarentena`).
+    virtual bool leerCuarentena(size_t desplazamiento, uint8_t* datos, size_t longitud) = 0;
 
     /// Bytes libres en el sistema de archivos (margen de seguridad).
     virtual size_t bytesLibres() = 0;
@@ -75,6 +87,13 @@ struct EstadoPerdidas {
     bool episodioAbierto = false;
     uint32_t desdeBoot = 0, desdeSeq = 0, desdeEpoch = 0;
     uint32_t hastaBoot = 0, hastaSeq = 0, hastaEpoch = 0;
+
+    /// HU-07 esc. 1: registros que iban a cuarentena y no cupieron ni en su
+    /// desborde (acumulado histórico) e identidad del último. No es una
+    /// saturación del buffer: no abre episodio ni dispara `buffer_saturado`.
+    uint32_t cuarentenaDescartados = 0;
+    uint32_t descarteBoot = 0, descarteSeq = 0;
+    uint8_t descarteMotivo = 0;  ///< MotivoCuarentena
 };
 
 /// Persistencia del contador de pérdidas. Va FUERA de LittleFS (NVS en el
@@ -92,6 +111,10 @@ struct ConfigCola {
     uint8_t umbralAvisoPct = 80;
     uint8_t umbralRearmePct = 70;
     uint32_t maxRegistrosCuarentena = 250;
+    /// HU-07 esc. 1: entradas adicionales cuando la cuarentena nominal se
+    /// llena, para no bloquear la FIFO ni borrar. Solo se usan con la reserva
+    /// de bytes libres intacta (ver `bytesMaximosCuarentena`).
+    uint32_t maxRegistrosDesbordeCuarentena = 250;
     size_t reservaBytesLibres = 16 * 1024;  ///< margen para cursor, CA y COW de LittleFS
 };
 
@@ -106,15 +129,57 @@ constexpr size_t BLOQUES_METADATOS_LITTLEFS = 16;
 /// antes de llegar a `capacidadRegistros()`.
 size_t bytesMinimosParticion(const ConfigCola& config, size_t tamBloque = 4096);
 
+/// Bytes que puede llegar a ocupar la cuarentena (nominal + desborde). Va
+/// fuera de `bytesMinimosParticion`: sale de la holgura de la partición.
+size_t bytesMaximosCuarentena(const ConfigCola& config);
+
 enum class ResultadoGuardado { Guardado, SaturadoNoAlmacenado, ErrorEscritura };
 enum class EstadoCabeza { Vacia, Ok, Corrupta };
 
-/// Motivo de cuarentena (primer byte de cada entrada de 44 B).
+/// Motivo de cuarentena (primer byte de cada entrada).
 enum class MotivoCuarentena : uint8_t {
     CrcInvalido = 1,
     PayloadInvalido = 2,
     RechazadoBackend = 3,
 };
+
+const char* nombreMotivoCuarentena(MotivoCuarentena motivo);
+
+/**
+ * Entrada de cuarentena v2 (96 B, little-endian):
+ *   0      motivo (MotivoCuarentena)
+ *   1      versión de entrada (2)
+ *   2      reservado (0)
+ *   3      largo del detalle (0..48)
+ *   4-43   registro tal como estaba en flash (40 B, aunque esté corrupto)
+ *   44-91  detalle: motivo del backend (`estado` del acuse) o del validador
+ *          local; ASCII [A-Za-z0-9_.:-], relleno con 0
+ *   92-95  CRC32 de los bytes 0..91
+ * La v1 (44 B: motivo, 3 B en cero y el registro) se sigue pudiendo leer.
+ */
+static const size_t TAM_ENTRADA_CUARENTENA = 96;
+static const size_t TAM_ENTRADA_CUARENTENA_V1 = 4 + TAM_REGISTRO;
+static const size_t TAM_DETALLE_CUARENTENA = 48;
+static const uint8_t VERSION_ENTRADA_CUARENTENA = 2;
+
+struct EntradaCuarentena {
+    uint8_t version = 0;
+    MotivoCuarentena motivo = MotivoCuarentena::CrcInvalido;
+    std::string detalle;
+    uint8_t registro[TAM_REGISTRO] = {0};
+    bool integra = false;  ///< v2: CRC de la entrada correcto (v1 no tiene CRC)
+};
+
+/// Arma una entrada v2. `detalle` se sanea y se recorta a 48 caracteres.
+void codificarEntradaCuarentena(MotivoCuarentena motivo, const uint8_t registro[TAM_REGISTRO],
+                                const std::string& detalle, uint8_t salida[TAM_ENTRADA_CUARENTENA]);
+/// Lee una entrada v2 (96 B) o v1 (44 B). false si la longitud o la versión no
+/// corresponden; una v2 con CRC incorrecto se devuelve con `integra = false`.
+bool decodificarEntradaCuarentena(const uint8_t* datos, size_t longitud, EntradaCuarentena& entrada);
+/// Una línea JSON por entrada para el comando de consola `cuarentena`:
+/// índice, versión, motivo, detalle, integridad, boot_id/seq_no (de los bytes
+/// del registro, aunque su CRC falle), validez del registro y el registro en hex.
+std::string exportarEntradaCuarentena(uint32_t indice, const uint8_t* datos, size_t longitud);
 
 struct InformeMontaje {
     uint32_t segmentos = 0;
@@ -149,14 +214,21 @@ public:
     /// segmento quedó completo y consumido, lo borra.
     bool confirmarCabeza();
 
-    /// Copia la cabeza a cuarentena con su motivo y avanza. Con la cuarentena
-    /// llena el registro se descarta y se cuenta en `cuarentenaDesbordada()`;
-    /// `drenar()` no llega aquí con un rechazo del backend en ese caso (se
-    /// detiene), así que solo se descartan registros corruptos o inválidos.
-    bool cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO]);
+    /// HU-07 esc. 1: copia la cabeza a cuarentena con su motivo y el detalle
+    /// (motivo del backend o del validador) y SIEMPRE avanza: nunca bloquea la
+    /// FIFO. Llena la nominal, va al desborde si queda la reserva libre; si no
+    /// cabe en ninguna, se descarta y se cuenta de forma persistente
+    /// (`cuarentenaDesbordada()`, NVS).
+    bool cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO],
+                           const std::string& detalle = std::string());
 
-    /// true si la cuarentena ya no admite más entradas.
+    /// true si la cuarentena NOMINAL está llena (lo siguiente va al desborde).
     bool cuarentenaLlena();
+    /// Entradas v2 guardadas (nominal + desborde) y las que están en desborde.
+    uint32_t entradasCuarentena();
+    uint32_t cuarentenaEnDesborde();
+    /// Lee la entrada `indice` (0 = la más antigua) para exportarla.
+    bool leerEntradaCuarentena(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]);
 
     /// ADR-18 (solo banco, `buffer descartar`). Sella el último segmento para
     /// que lo que se guarde después vaya a uno nuevo y quede fuera del
@@ -180,7 +252,8 @@ public:
     uint8_t ocupacionPct() const;
     const EstadoPerdidas& perdidas() const { return _perdidas; }
     uint32_t cuarentenados() const { return _cuarentenados; }
-    uint32_t cuarentenaDesbordada() const { return _cuarentenaDesbordada; }
+    /// Histórico persistente de los que no cupieron ni en el desborde.
+    uint32_t cuarentenaDesbordada() const { return _perdidas.cuarentenaDescartados; }
     uint32_t erroresEscritura() const { return _erroresEscritura; }
 
     /// true una vez al cruzar el umbral de aviso (80 %).
@@ -221,7 +294,6 @@ private:
     uint8_t _pctAviso = 0;
 
     uint32_t _cuarentenados = 0;
-    uint32_t _cuarentenaDesbordada = 0;
     uint32_t _erroresEscritura = 0;
 };
 
@@ -248,6 +320,9 @@ class Transmisor {
 public:
     virtual ~Transmisor() = default;
     virtual ResultadoEnvio enviar(const RegistroLectura& registro) = 0;
+    /// HU-07 esc. 1: motivo del último `Rechazado`/`Invalido` (el `estado` del
+    /// acuse del backend o el del validador local) para guardarlo en cuarentena.
+    virtual std::string motivoRechazo() const { return std::string(); }
 };
 
 /// Exclusión mutua entre el núcleo de captura y el de red. `drenar()` la toma
@@ -267,9 +342,11 @@ struct ResumenDrenaje {
     int invalidos = 0;
     int corruptos = 0;
     bool detenido = false;
-    /// El backend rechazó la cabeza y la cuarentena está llena: el registro
-    /// se retiene en vez de descartarse (implica `detenido`).
+    /// La cuarentena nominal estaba llena: lo cuarentenado fue al desborde o,
+    /// sin espacio, se descartó (ver `descartadosSinEspacio`). No detiene.
     bool cuarentenaLlena = false;
+    /// HU-07 esc. 1: iban a cuarentena y no cupieron (límite físico).
+    int descartadosSinEspacio = 0;
 };
 
 /**
@@ -278,10 +355,9 @@ struct ResumenDrenaje {
  *   2. Al primer `Fallo`/`SinConexion` se detiene: en el siguiente intento se
  *      reanuda desde el primer registro sin acuse (HU-07 esc. 2); si ya se
  *      había publicado, el backend lo deduplica (HU-11).
- *   3. Corrupto/Rechazado/Inválido → cuarentena y se sigue: uno malo no
- *      bloquea a los válidos que vienen detrás. Excepción: un rechazo del
- *      backend con la cuarentena llena detiene el drenaje sin avanzar, para
- *      que un rechazo en serie no borre el backlog.
+ *   3. Corrupto/Rechazado/Inválido → cuarentena (o su desborde) con el
+ *      motivo y se sigue: uno malo no bloquea a los válidos que vienen detrás
+ *      (HU-07 esc. 1). Sin ningún espacio se descarta con evidencia contable.
  *   4. Como mucho `maxPorCiclo` envíos, para ceder CPU y alimentar el watchdog.
  */
 ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCiclo,

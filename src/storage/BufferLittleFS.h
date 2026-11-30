@@ -49,7 +49,13 @@ public:
     uint8_t ocupacionPct();
     uint32_t capacidad();
     uint32_t cuarentenados();
+    /// HU-07 esc. 1: histórico persistente de los que no cupieron ni en el desborde.
     uint32_t cuarentenaDesbordada();
+    uint32_t entradasCuarentena();
+    uint32_t cuarentenaEnDesborde();
+    /// HU-07 esc. 1 (comando `cuarentena`): una línea JSON por entrada, v2 y
+    /// luego las v1 heredadas. Devuelve cuántas se exportaron.
+    uint32_t exportarCuarentena(void (*linea)(const std::string&));
     uint32_t erroresEscritura();
     core::EstadoPerdidas perdidas();
     size_t bytesLibres();
@@ -70,6 +76,7 @@ private:
         bool escribirMeta(const char* nombre, const uint8_t* datos, size_t longitud) override;
         size_t tamanoCuarentena() override;
         size_t anexarCuarentena(const uint8_t* datos, size_t longitud) override;
+        bool leerCuarentena(size_t desplazamiento, uint8_t* datos, size_t longitud) override;
         size_t bytesLibres() override;
     };
 

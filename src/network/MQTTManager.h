@@ -56,9 +56,10 @@ public:
 
     Publicacion publicar(const String& topico, const std::string& payload);
 
-    /// Espera el acuse lógico de (boot_id, seq_no) bombeando loop().
+    /// Espera el acuse lógico de (boot_id, seq_no) bombeando loop(). `motivo`
+    /// recibe el del backend en un rechazo (HU-07 esc. 1).
     bool esperarAck(uint32_t bootId, uint32_t seqNo, uint32_t timeoutMs, core::EstadoAck& estado,
-                    std::string& huella);
+                    std::string& huella, std::string& motivo);
     core::MemoriaAcks& acks() { return _acks; }
 
     /// HU-44: función que `esperarAck` llama en cada vuelta. Con una lectura

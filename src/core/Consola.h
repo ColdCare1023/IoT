@@ -17,8 +17,8 @@ namespace core {
  * Los cambios aceptados se publican como evento (ver main.cpp).
  */
 
-/// ¿El comando modifica el nodo? (`estado`, `rssi`, `ayuda`, `desbloquear`
-/// y `bloquear` no; todo lo demás sí, incluidos los desconocidos).
+/// ¿El comando modifica el nodo? (`estado`, `rssi`, `ayuda`, `desbloquear`,
+/// `bloquear` y `cuarentena` no; todo lo demás sí, incluidos los desconocidos).
 bool comandoModifica(const std::string& verbo);
 
 /// `nvs set device_id`: los registros pendientes no llevan device_id (se pone

@@ -45,6 +45,11 @@ struct AckLogico {
     uint32_t seqNo = 0;
     EstadoAck estado = EstadoAck::Desconocido;
     std::string contenidoSha256;  ///< 64 hex en minúsculas
+    /// HU-07 esc. 1: motivo que da el backend. Es el campo `estado` del acuse
+    /// (`payload_rechazado`, `lectura_invalida`, `conflicto_payload`,
+    /// `dispositivo_no_autorizado`...; ver Backend `_publicar_ack_lectura`) o,
+    /// si falta, `reason`/`motivo`. Vacío si el acuse no trae ninguno.
+    std::string motivo;
 };
 
 /// Parsea el cuerpo del acuse. Devuelve false si falta algún campo o el
@@ -97,8 +102,12 @@ class MemoriaAcks {
 public:
     static const size_t CAPACIDAD = 32;
 
-    void anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, const std::string& huella);
+    void anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, const std::string& huella,
+                const std::string& motivo = std::string());
     bool buscar(uint32_t bootId, uint32_t seqNo, EstadoAck& estado, std::string& huella) const;
+    /// Igual, y además el motivo del backend (HU-07 esc. 1).
+    bool buscar(uint32_t bootId, uint32_t seqNo, EstadoAck& estado, std::string& huella,
+                std::string& motivo) const;
     void olvidar(uint32_t bootId, uint32_t seqNo);
     void limpiar();
 
@@ -108,6 +117,7 @@ private:
         uint32_t seqNo = 0;
         EstadoAck estado = EstadoAck::Desconocido;
         std::string huella;
+        std::string motivo;
         bool usada = false;
     };
     Entrada _entradas[CAPACIDAD];
