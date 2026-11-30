@@ -209,7 +209,13 @@ public:
     ColaLecturas(AlmacenSegmentos& almacen, PersistenciaPerdidas& perdidas, const ConfigCola& config);
 
     /// Reconstruye el índice desde el almacén. Llamar una vez al arrancar.
+    /// Incluye `cargarPerdidas()`.
     InformeMontaje montar();
+
+    /// Carga el contador persistente de pérdidas (NVS) sin tocar el almacén.
+    /// HU-06 esc. 3: si el volumen no monta y `montar()` no se llama, cada
+    /// lectura se cuenta como perdida sobre el histórico, no desde cero.
+    void cargarPerdidas();
 
     /// Guarda una lectura al final de la cola.
     ResultadoGuardado guardar(const RegistroLectura& registro);

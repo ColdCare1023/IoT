@@ -113,10 +113,7 @@ InformeMontaje ColaLecturas::montar() {
     _persistirCursor();
 
     // ── Pérdidas persistentes ────────────────────────────────────────────
-    if (!_persistencia.cargar(_perdidas)) _perdidas = EstadoPerdidas();
-    // Un episodio abierto al reiniciar se vuelve a reportar: puede que el
-    // nodo nunca llegara a avisarlo antes del corte.
-    if (_perdidas.episodioAbierto) _avisoPerdidasPendiente = true;
+    cargarPerdidas();
 
     _avisoArmado = true;
     _evaluarUmbral();
@@ -124,6 +121,13 @@ InformeMontaje ColaLecturas::montar() {
     informe.segmentos = (uint32_t)_segmentos.size();
     informe.pendientes = pendientes();
     return informe;
+}
+
+void ColaLecturas::cargarPerdidas() {
+    if (!_persistencia.cargar(_perdidas)) _perdidas = EstadoPerdidas();
+    // Un episodio abierto al reiniciar se vuelve a reportar: puede que el
+    // nodo nunca llegara a avisarlo antes del corte.
+    if (_perdidas.episodioAbierto) _avisoPerdidasPendiente = true;
 }
 
 // =========================================================================

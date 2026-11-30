@@ -977,7 +977,38 @@ void test_extremo_corrupto_se_informa_como_ausente(void) {
     TEST_ASSERT_EQUAL_UINT32(5, ultimo.seqNo);
 }
 
+// HU-06 esc. 3 (revisión adversarial del 29/11/2026): si LittleFS no monta
+// (BUFFER_FORMATEAR_SI_NO_MONTA=0, sin partición o formateo fallido) nunca se
+// llama a montar(). El contador persistente tiene que cargarse igual: si no,
+// la primera lectura perdida reescribe NVS con total=1 y borra el histórico y
+// el episodio abierto, justo la evidencia que se quería conservar.
+void test_sin_volumen_el_contador_de_perdidas_sigue_desde_nvs(void) {
+    AlmacenMemoria a;
+    a.libres = 0;  // volumen sin montar: AlmacenLittleFS::bytesLibres() da 0
+    PerdidasMemoria p;
+    p.hay = true;
+    p.guardado.total = 500;
+    p.guardado.episodioAbierto = true;
+    p.guardado.episodio = 20;
+    p.guardado.desdeBoot = 7;
+    p.guardado.desdeSeq = 100;
+    core::ConfigCola c = config(3, 10);
+    c.reservaBytesLibres = 16 * 1024;  // la del firmware
+    core::ColaLecturas cola(a, p, c);
+    cola.cargarPerdidas();  // sin montar()
+    TEST_ASSERT_TRUE(cola.guardar(lectura(1, 8)) == ResultadoGuardado::SaturadoNoAlmacenado);
+    TEST_ASSERT_EQUAL_UINT32(501, p.guardado.total);
+    TEST_ASSERT_EQUAL_UINT32(21, p.guardado.episodio);
+    TEST_ASSERT_EQUAL_UINT32(7, p.guardado.desdeBoot);   // el episodio abierto sigue
+    TEST_ASSERT_EQUAL_UINT32(100, p.guardado.desdeSeq);
+    TEST_ASSERT_EQUAL_UINT32(8, p.guardado.hastaBoot);
+    core::EstadoPerdidas aviso;
+    TEST_ASSERT_TRUE(cola.consumirAvisoPerdidas(aviso));
+    TEST_ASSERT_EQUAL_UINT32(501, aviso.total);
+}
+
 void run_tests_cola(void) {
+    RUN_TEST(test_sin_volumen_el_contador_de_perdidas_sigue_desde_nvs);
     RUN_TEST(test_guardar_lote_escribe_una_vez_por_segmento_y_equivale_a_guardar);
     RUN_TEST(test_guardar_lote_con_la_cola_llena_guarda_lo_que_cabe);
     RUN_TEST(test_particiones_alojan_la_capacidad_nominal);

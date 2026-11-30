@@ -274,6 +274,9 @@ bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint
         LOG_E("Buffer", "LittleFS sin montar (%s): no se formatea%s.",
               core::nombreResultadoMontaje(_informeFS.resultado),
               _informeFS.resultado == core::ResultadoMontaje::SinParticion ? " (no hay particion)" : "");
+        // HU-06 esc. 3: cada lectura se contará como perdida; el contador
+        // sigue el histórico de NVS en vez de reescribirlo desde cero.
+        _cola.cargarPerdidas();
         xSemaphoreGiveRecursive(_mutex);
         return false;
     }
