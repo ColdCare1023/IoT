@@ -289,6 +289,10 @@ private:
 
     bool _hayEspacioParaSegmentoNuevo();
     bool _hayEspacioParaDesborde();
+    /// Completa con ceros una entrada de cuarentena escrita a medias (las
+    /// siguientes se leen por índice × 96 B). Si no puede, se reintenta en la
+    /// próxima entrada. true si el archivo quedó alineado.
+    bool _alinearCuarentena();
     bool _leerRegistro(uint32_t idSegmento, uint32_t indice, RegistroLectura& registro);
     void _registrarPerdida(const RegistroLectura& r);
     void _cerrarEpisodioSiAbierto();

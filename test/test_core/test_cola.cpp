@@ -29,6 +29,7 @@ public:
     /// parcial, como en LittleFS lleno. 0: `libres` fijo.
     size_t capacidad = 0;
     int cortarProximaEscritura = -1;  ///< ≥0: la próxima escritura solo graba N bytes
+    int cortarProximaCuarentena = -1; ///< ≥0: el próximo anexo a la cuarentena solo graba N bytes
     int anexos = 0;                   ///< llamadas a `anexar`
 
     size_t ocupados() const {
@@ -83,6 +84,10 @@ public:
     }
     size_t tamanoCuarentena() override { return cuarentena.size(); }
     size_t anexarCuarentena(const uint8_t* d, size_t n) override {
+        if (cortarProximaCuarentena >= 0) {
+            if ((size_t)cortarProximaCuarentena < n) n = (size_t)cortarProximaCuarentena;
+            cortarProximaCuarentena = -1;
+        }
         n = caben(n);
         cuarentena.insert(cuarentena.end(), d, d + n);
         return n;
@@ -509,6 +514,45 @@ void test_cuarentena_guarda_el_motivo_del_backend(void) {
     TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::PayloadInvalido);
     TEST_ASSERT_EQUAL_STRING("sht31_incoherente_x", e.detalle.c_str());
     TEST_ASSERT_FALSE(cola.leerEntradaCuarentena(2, entrada));
+}
+
+/// HU-07 esc. 1: una escritura parcial en la cuarentena (volumen lleno o
+/// error de escritura) no desalinea las entradas siguientes: la parcial se
+/// rellena hasta 96 B y queda marcada como no íntegra (y contada como
+/// descartada, con su identidad en NVS); las de detrás se leen con su
+/// identidad y su motivo.
+void test_escritura_parcial_en_cuarentena_no_desalinea_las_siguientes(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ColaLecturas cola(a, p, config(10, 10));
+    cola.montar();
+    guardarN(cola, 1, 3);
+    a.cortarProximaCuarentena = 50;
+
+    TransmisorGuion tx;
+    tx.porDefecto = ResultadoEnvio::Rechazado;
+    tx.motivo = "payload_rechazado";
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_FALSE(r.detenido);
+    TEST_ASSERT_EQUAL_INT(1, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_UINT32(1, p.guardado.descarteSeq);
+    TEST_ASSERT_EQUAL_UINT32(0u, (uint32_t)(a.cuarentena.size() % core::TAM_ENTRADA_CUARENTENA));
+    TEST_ASSERT_EQUAL_UINT32(3, cola.entradasCuarentena());
+
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    core::EntradaCuarentena e;
+    TEST_ASSERT_TRUE(cola.leerEntradaCuarentena(0, entrada));
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_FALSE(e.integra);  // la parcial se ve dañada, no se oculta
+    for (uint32_t i = 1; i <= 2; ++i) {
+        TEST_ASSERT_TRUE(cola.leerEntradaCuarentena(i, entrada));
+        TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+        TEST_ASSERT_TRUE(e.integra);
+        TEST_ASSERT_EQUAL_STRING("payload_rechazado", e.detalle.c_str());
+        core::RegistroLectura copia;
+        TEST_ASSERT_TRUE(core::decodificarRegistro(e.registro, copia));
+        TEST_ASSERT_EQUAL_UINT32(i + 1, copia.seqNo);
+    }
 }
 
 /// HU-07 esc. 1: el contador de descartados sin espacio es persistente.
@@ -953,6 +997,7 @@ void run_tests_cola(void) {
     RUN_TEST(test_cuarentena_guarda_el_motivo_del_backend);
     RUN_TEST(test_descartes_de_cuarentena_sobreviven_al_reinicio);
     RUN_TEST(test_exportar_entrada_de_cuarentena);
+    RUN_TEST(test_escritura_parcial_en_cuarentena_no_desalinea_las_siguientes);
     RUN_TEST(test_desborde_de_cuarentena_lo_limita_el_espacio_real_no_un_tope);
     RUN_TEST(test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola);
     RUN_TEST(test_cuarentena_nominal_cabe_en_la_particion_en_bloques);

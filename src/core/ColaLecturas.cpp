@@ -316,6 +316,14 @@ size_t ColaLecturas::bytesComprometidosCola() const {
     return bloques * tb;
 }
 
+bool ColaLecturas::_alinearCuarentena() {
+    const size_t resto = _almacen.tamanoCuarentena() % TAM_ENTRADA_CUARENTENA;
+    if (resto == 0) return true;
+    uint8_t ceros[TAM_ENTRADA_CUARENTENA] = {0};
+    _almacen.anexarCuarentena(ceros, TAM_ENTRADA_CUARENTENA - resto);
+    return _almacen.tamanoCuarentena() % TAM_ENTRADA_CUARENTENA == 0;
+}
+
 bool ColaLecturas::_hayEspacioParaDesborde() {
     // Una entrada nueva puede exigir un bloque entero (el archivo crece por bloques).
     const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
@@ -340,10 +348,18 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
     // que sobra tras la reserva libre (COW de LittleFS, cursor) y los bloques
     // que la cola necesita para llegar a su capacidad nominal. Los rechazados
     // no le quitan sitio a las lecturas nuevas (HU-06).
-    const bool hayLugar = entradasCuarentena() < _config.maxRegistrosCuarentena || _hayEspacioParaDesborde();
-    if (hayLugar && _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA) == TAM_ENTRADA_CUARENTENA) {
+    // Sin poder realinear, escribir dejaría esta y todas las siguientes ilegibles.
+    const bool alineada = _alinearCuarentena();
+    const bool hayLugar =
+        alineada && (entradasCuarentena() < _config.maxRegistrosCuarentena || _hayEspacioParaDesborde());
+    size_t escritos = 0;
+    if (hayLugar) escritos = _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA);
+    if (escritos == TAM_ENTRADA_CUARENTENA) {
         _cuarentenados++;
     } else {
+        // Escritura parcial: se completa con ceros para que las siguientes no
+        // queden desalineadas; esta queda con CRC inválido (se exporta como dañada).
+        if (escritos > 0) _alinearCuarentena();
         // Límite físico: no se bloquea la FIFO; queda evidencia persistente
         // (fuera de LittleFS) con la identidad leída de los bytes del registro.
         _perdidas.cuarentenaDescartados++;
