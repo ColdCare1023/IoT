@@ -85,9 +85,14 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   físicamente sin quitarle capacidad al buffer de lecturas nuevas.
   **Decisión provisional, pendiente de ratificar con el asesor (30/11/2026): retener en su segmento.**
   Sin sitio en la cuarentena ni en su desborde, el registro ya no se descarta: se **retiene en su propio
-  segmento** (40 B, sin copiarlo). `/tt/retenidos.bin` (tamaño fijo, CRC32) anota segmento, posición y
-  motivo (`crc_invalido`, `payload_invalido`, `rechazado_backend`) **antes** de mover el cursor, así un
-  corte no puede borrar el segmento al arrancar. El cursor avanza (la FIFO no se detiene), el registro no
+  segmento** (40 B, sin copiarlo). `/tt/retenidos.bin` (tamaño fijo ≈ 2,7 KB, CRC32, formato `RTN2`)
+  anota segmento, posición, motivo (`crc_invalido`, `payload_invalido`, `rechazado_backend`), **el motivo
+  del backend y la hora con la que salió el payload** **antes** de mover el cursor, así un corte no puede
+  borrar el segmento al arrancar. El motivo del backend y la hora van en un diccionario de
+  `MAX_DESCRIPTORES_RETENIDOS` = 9 combinaciones distintas que se reutilizan al liberarse (un rechazo
+  masivo repite el mismo motivo; la hora retrofechada se guarda como desplazamiento época − uptime, que es
+  constante dentro de un arranque). Si las 9 están ocupadas, el registro **igual se retiene** con su
+  motivo y el detalle sale como `retenido_sin_detalle` (no se descarta). El cursor avanza (la FIFO no se detiene), el registro no
   se reenvía y el segmento consumido sale de la FIFO, pero no se borra. El criterio de HU-07 esc. 1 («sin
   bloquear la FIFO y sin borrarlo») se cumple mientras haya segmentos retenidos disponibles. Reglas:
   - **La cadena de frío sigue teniendo prioridad.** Un segmento retenido no le quita capacidad a la cola:
@@ -96,11 +101,11 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
     último), igual que antes. La prueba con un almacén por bloques de 4 KB lo confirma: tras rechazar
     30 000 lecturas, la cola vuelve a guardar 30 000 sin pérdidas.
   - **Vuelta a la cuarentena.** En cada ciclo de drenaje, si vuelve a haber sitio, los retenidos pasan a
-    la cuarentena (detalle `retenido_en_cola`) y el segmento se libera (`ColaLecturas::migrarRetenidos`).
+    la cuarentena con su motivo del backend y su hora, como cualquier rechazo, y el segmento se libera (`ColaLecturas::migrarRetenidos`).
   - **Tope.** Como mucho `BUFFER_MAX_SEGMENTOS_RETENIDOS` = 30 segmentos (3 000 lecturas). Pasado el tope,
     vuelve el descarte con evidencia.
   - **Exportación y eventos.** `cuarentena <desde> [n]` exporta los retenidos al final del índice, como
-    entradas v2 con `detalle = retenido_en_cola`. El evento `registros_en_cuarentena` añade
+    entradas v2 con el motivo del backend como `detalle` y `captured_at`/`time_quality` con que salieron. El evento `registros_en_cuarentena` añade
     `retenidos_sin_espacio`, `retenidos_en_cola`, `retenidos_migrados` y `retenidos_desalojados`.
   - **Reversible.** Con `-DBUFFER_RETENER_SIN_ESPACIO=0` (`ConfigCola::retenerSinEspacio = false`) vuelve la
     política previa: descartar con evidencia. Las pruebas de esa alternativa siguen en la suite.
@@ -108,7 +113,10 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
     `test_retenidos_sobreviven_al_reinicio_y_no_se_reenvian`,
     `test_retenidos_pasan_a_cuarentena_cuando_hay_espacio`,
     `test_segmento_retenido_cede_su_sitio_solo_cuando_hace_falta`,
-    `test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia` y
+    `test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia`,
+    `test_retenido_conserva_motivo_del_backend_y_hora_publicada`,
+    `test_retenido_con_hora_de_captura_la_conserva`,
+    `test_retenidos_con_diccionario_lleno_no_se_descartan` y
     `test_desborde_no_se_come_los_metadatos_que_la_cola_necesita`.
   - **Falta en hardware:** BUF-08/INT-09 contra EMQX Cloud y FastAPI (rechazo forzado, cuarentena, FIFO que
     continúa y `LECTURA_RECHAZADA_*` en `audit_logs`).

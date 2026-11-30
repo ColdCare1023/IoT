@@ -48,8 +48,8 @@ namespace core {
  *    encima de la reserva y de los bloques que la cola necesita para su
  *    capacidad nominal (los rechazados no le quitan sitio a lecturas nuevas).
  *    Límite físico (ADR-02, decisión provisional): sin ese espacio el registro
- *    se RETIENE en su segmento (/tt/retenidos.bin anota segmento, posición y
- *    motivo antes de mover el cursor): no se borra, no se reenvía y la FIFO
+ *    se RETIENE en su segmento (/tt/retenidos.bin anota segmento, posición,
+ *    motivo, motivo del backend y hora publicada antes de mover el cursor): no se borra, no se reenvía y la FIFO
  *    sigue. El segmento no se libera mientras retenga algo, salvo que una
  *    lectura nueva necesite su sitio: las lecturas de la cadena de frío tienen
  *    prioridad y entonces los retenidos se cuentan como descartados en NVS.
@@ -145,6 +145,10 @@ struct ConfigCola {
 /// retiene (se descarta con evidencia, como antes).
 constexpr uint32_t MAX_SEGMENTOS_RETENIDOS = 32;
 constexpr uint32_t MAX_REGISTROS_SEGMENTO_RETENIDO = 128;
+/// Diccionario de /tt/retenidos.bin: combinaciones distintas (motivo, detalle
+/// del backend, hora con la que salió) que pueden convivir entre los
+/// retenidos. Una entrada sin referencias se reutiliza.
+constexpr uint32_t MAX_DESCRIPTORES_RETENIDOS = 9;
 
 /// Bloques que se dejan para metadatos de directorio y copia en escritura de
 /// LittleFS al dimensionar la partición (300 entradas de directorio ocupan
@@ -303,7 +307,9 @@ public:
     /// lectura nueva necesitó el sitio de su segmento.
     uint32_t retenidosDesalojados() const { return _retenidosDesalojados; }
     /// Retenido `indice` (por segmento y posición) como una entrada de
-    /// cuarentena v2 con detalle `retenido_en_cola`, para exportarlo.
+    /// cuarentena v2 con su motivo, el detalle del backend y la hora con la que
+    /// salió, para exportarlo. Si el diccionario estaba lleno al retenerlo, el
+    /// detalle es `retenido_sin_detalle` (el motivo se conserva siempre).
     bool leerRetenido(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]);
     /// Pasa como mucho `max` retenidos a la cuarentena si ya hay sitio y libera
     /// el segmento que deje de retener. Devuelve cuántos pasó.
@@ -359,26 +365,50 @@ private:
         bool sellado;
     };
 
-    /// Segmento que retiene registros (ADR-02): mapa de bits por posición y
-    /// motivo (MotivoCuarentena, 2 bits) de cada retenido.
+    /// Segmento que retiene registros (ADR-02): un código de 4 bits por
+    /// posición. 0 = no retenido; 1..3 = motivo (MotivoCuarentena) sin detalle
+    /// ni hora; 4..6 = motivo con el detalle perdido (diccionario lleno);
+    /// 7..15 = entrada del diccionario `_descriptores` (motivo, detalle del
+    /// backend y hora con la que salió).
     struct SegmentoRetenido {
         uint32_t id = 0;
-        uint8_t mapa[MAX_REGISTROS_SEGMENTO_RETENIDO / 8] = {0};
-        uint8_t motivos[MAX_REGISTROS_SEGMENTO_RETENIDO / 4] = {0};
-        bool tiene(uint32_t i) const { return (mapa[i / 8] >> (i % 8)) & 1U; }
+        uint8_t codigos[MAX_REGISTROS_SEGMENTO_RETENIDO / 2] = {0};
+        uint8_t codigo(uint32_t i) const { return (uint8_t)((codigos[i / 2] >> (4 * (i % 2))) & 0xFU); }
+        bool tiene(uint32_t i) const { return codigo(i) != 0; }
         bool vacio() const;
-        MotivoCuarentena motivo(uint32_t i) const {
-            return (MotivoCuarentena)((motivos[i / 4] >> (2 * (i % 4))) & 0x3U);
+        void poner(uint32_t i, uint8_t c);
+        void quitar(uint32_t i) { poner(i, 0); }
+    };
+
+    /// Lo que no está en el registro y hay que conservar de un retenido.
+    struct DescriptorRetenido {
+        uint8_t motivo = 0;  ///< 0 = entrada libre
+        uint8_t modoSello = 0;  ///< 0 sin hora; 1 = época de captura; 2 = uptime + desplazamiento
+        uint8_t calidad = 0;    ///< CalidadTiempo
+        uint32_t desplazamiento = 0;
+        std::string detalle;
+        bool operator==(const DescriptorRetenido& o) const {
+            return motivo == o.motivo && modoSello == o.modoSello && calidad == o.calidad &&
+                   desplazamiento == o.desplazamiento && detalle == o.detalle;
         }
-        void poner(uint32_t i, MotivoCuarentena m);
-        void quitar(uint32_t i) { mapa[i / 8] &= (uint8_t)~(1U << (i % 8)); }
     };
 
     int _buscarRetenido(uint32_t id) const;
     bool _estaEnFifo(uint32_t id) const;
     uint32_t _segmentosFueraDeFifo() const;
-    /// Retiene la cabeza en su segmento y lo persiste ANTES de mover el cursor.
-    bool _retenerCabeza(MotivoCuarentena motivo);
+    /// Retiene la cabeza en su segmento y lo persiste ANTES de mover el cursor,
+    /// con el motivo, el detalle y la hora con la que salió (si caben en el
+    /// diccionario; si no, al menos el motivo).
+    bool _retenerCabeza(MotivoCuarentena motivo, const std::string& detalle, const SelloTiempo* sello,
+                        const uint8_t bruto[TAM_REGISTRO]);
+    /// Código de 4 bits para un retenido; puede ocupar una entrada del diccionario.
+    uint8_t _codigoRetenido(MotivoCuarentena motivo, const std::string& detalle, const SelloTiempo* sello,
+                            const uint8_t bruto[TAM_REGISTRO]);
+    bool _descriptorReferenciado(uint32_t indice) const;
+    /// Rearma la entrada de cuarentena de un retenido desde su código.
+    void _entradaRetenido(uint8_t codigo, const uint8_t bruto[TAM_REGISTRO],
+                          uint8_t entrada[TAM_ENTRADA_CUARENTENA]) const;
+    static MotivoCuarentena _motivoDeCodigo(uint8_t codigo, const DescriptorRetenido* descriptores);
     bool _persistirRetenidos();
     void _cargarRetenidos();
     /// Quita los retenidos de un segmento que se borra (`buffer descartar`).
@@ -423,6 +453,7 @@ private:
     uint32_t _erroresEscritura = 0;
 
     std::vector<SegmentoRetenido> _retenidos;  ///< ordenados por id
+    DescriptorRetenido _descriptores[MAX_DESCRIPTORES_RETENIDOS];
     uint32_t _retenidosHistorico = 0;
     uint32_t _retenidosDesalojados = 0;
 };

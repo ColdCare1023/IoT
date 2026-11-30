@@ -11,12 +11,21 @@ static const char* const META_CURSOR = "cursor";
 static const size_t TAM_CURSOR = 20;
 
 // ADR-02: /tt/retenidos.bin, tamaño fijo (reemplazo atómico como el cursor):
-//   'R''T''N''1', n (u32), n × {id u32, mapa 16 B, motivos 32 B}, relleno con
-//   ceros hasta MAX_SEGMENTOS_RETENIDOS entradas, CRC32 de todo lo anterior.
+//   'R''T''N''2', n (u32),
+//   MAX_DESCRIPTORES_RETENIDOS × descriptor de 56 B {motivo, modo de hora,
+//     calidad, largo del detalle, desplazamiento u32, detalle 48 B},
+//   n × {id u32, códigos de 4 bits 64 B}, relleno con ceros hasta
+//   MAX_SEGMENTOS_RETENIDOS entradas, CRC32 de todo lo anterior (≈ 2,7 KB).
 static const char* const META_RETENIDOS = "retenidos";
-static const size_t TAM_ENTRADA_RETENIDO = 4 + MAX_REGISTROS_SEGMENTO_RETENIDO / 8 + MAX_REGISTROS_SEGMENTO_RETENIDO / 4;
-static const size_t TAM_RETENIDOS = 8 + MAX_SEGMENTOS_RETENIDOS * TAM_ENTRADA_RETENIDO + 4;
-static const char* const DETALLE_RETENIDO = "retenido_en_cola";
+static const size_t TAM_DESCRIPTOR_RETENIDO = 8 + TAM_DETALLE_CUARENTENA;
+static const size_t TAM_ENTRADA_RETENIDO = 4 + MAX_REGISTROS_SEGMENTO_RETENIDO / 2;
+static const size_t DESP_SEGMENTOS_RETENIDOS = 8 + MAX_DESCRIPTORES_RETENIDOS * TAM_DESCRIPTOR_RETENIDO;
+static const size_t TAM_RETENIDOS = DESP_SEGMENTOS_RETENIDOS + MAX_SEGMENTOS_RETENIDOS * TAM_ENTRADA_RETENIDO + 4;
+/// Código 4..6: se retuvo con el diccionario lleno; el motivo sí se conserva.
+static const char* const DETALLE_RETENIDO_SIN_DETALLE = "retenido_sin_detalle";
+static const uint8_t PRIMER_CODIGO_SIN_DETALLE = 4;
+static const uint8_t PRIMER_CODIGO_DESCRIPTOR = 7;
+static_assert(PRIMER_CODIGO_DESCRIPTOR + MAX_DESCRIPTORES_RETENIDOS <= 16, "códigos de 4 bits");
 
 static void ponerU32(uint8_t* p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFF);
@@ -425,7 +434,7 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
         if (escritos > 0) _alinearCuarentena();
         // ADR-02 (decisión provisional): sin sitio se retiene en su segmento,
         // anotado ANTES de mover el cursor; ni se borra ni bloquea la FIFO.
-        if (_retenerCabeza(motivo)) {
+        if (_retenerCabeza(motivo, detalle, sello, bruto)) {
             _avanzarCursor();
             return _persistirCursor();
         }
@@ -447,16 +456,85 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
 // =========================================================================
 
 bool ColaLecturas::SegmentoRetenido::vacio() const {
-    for (uint8_t b : mapa) {
+    for (uint8_t b : codigos) {
         if (b != 0) return false;
     }
     return true;
 }
 
-void ColaLecturas::SegmentoRetenido::poner(uint32_t i, MotivoCuarentena m) {
-    mapa[i / 8] |= (uint8_t)(1U << (i % 8));
-    const uint32_t desp = 2 * (i % 4);
-    motivos[i / 4] = (uint8_t)((motivos[i / 4] & ~(0x3U << desp)) | (((uint32_t)m & 0x3U) << desp));
+void ColaLecturas::SegmentoRetenido::poner(uint32_t i, uint8_t c) {
+    const uint32_t desp = 4 * (i % 2);
+    codigos[i / 2] = (uint8_t)((codigos[i / 2] & ~(0xFU << desp)) | (((uint32_t)c & 0xFU) << desp));
+}
+
+MotivoCuarentena ColaLecturas::_motivoDeCodigo(uint8_t codigo, const DescriptorRetenido* descriptores) {
+    if (codigo >= PRIMER_CODIGO_DESCRIPTOR) {
+        return (MotivoCuarentena)descriptores[codigo - PRIMER_CODIGO_DESCRIPTOR].motivo;
+    }
+    if (codigo >= PRIMER_CODIGO_SIN_DETALLE) return (MotivoCuarentena)(codigo - PRIMER_CODIGO_SIN_DETALLE + 1);
+    return (MotivoCuarentena)codigo;
+}
+
+bool ColaLecturas::_descriptorReferenciado(uint32_t indice) const {
+    const uint8_t c = (uint8_t)(PRIMER_CODIGO_DESCRIPTOR + indice);
+    for (const auto& r : _retenidos) {
+        for (uint32_t pos = 0; pos < MAX_REGISTROS_SEGMENTO_RETENIDO; ++pos) {
+            if (r.codigo(pos) == c) return true;
+        }
+    }
+    return false;
+}
+
+uint8_t ColaLecturas::_codigoRetenido(MotivoCuarentena motivo, const std::string& detalle,
+                                      const SelloTiempo* sello, const uint8_t bruto[TAM_REGISTRO]) {
+    const uint8_t m = (uint8_t)((uint8_t)motivo & 0x3U);
+    if (m == 0) return 0;
+    DescriptorRetenido d;
+    d.motivo = m;
+    d.detalle = detalle.substr(0, TAM_DETALLE_CUARENTENA);
+    if (sello != nullptr) {
+        d.calidad = (uint8_t)sello->calidad;
+        if (sello->epoch == leerU32(&bruto[12])) {
+            d.modoSello = 1;  // la época del propio registro (lectura con SNTP)
+        } else {
+            // Retrofechada: constante dentro de un arranque, se comparte entre lecturas.
+            d.modoSello = 2;
+            d.desplazamiento = sello->epoch - leerU32(&bruto[16]);
+        }
+    }
+    if (d.modoSello == 0 && d.detalle.empty()) return m;
+    int libre = -1;
+    for (uint32_t k = 0; k < MAX_DESCRIPTORES_RETENIDOS; ++k) {
+        if (_descriptores[k].motivo != 0 && _descriptores[k] == d) return (uint8_t)(PRIMER_CODIGO_DESCRIPTOR + k);
+    }
+    for (uint32_t k = 0; k < MAX_DESCRIPTORES_RETENIDOS && libre < 0; ++k) {
+        if (_descriptores[k].motivo == 0 || !_descriptorReferenciado(k)) libre = (int)k;
+    }
+    if (libre < 0) return (uint8_t)(PRIMER_CODIGO_SIN_DETALLE + m - 1);
+    _descriptores[libre] = d;
+    return (uint8_t)(PRIMER_CODIGO_DESCRIPTOR + libre);
+}
+
+void ColaLecturas::_entradaRetenido(uint8_t codigo, const uint8_t bruto[TAM_REGISTRO],
+                                    uint8_t entrada[TAM_ENTRADA_CUARENTENA]) const {
+    const MotivoCuarentena motivo = _motivoDeCodigo(codigo, _descriptores);
+    if (codigo < PRIMER_CODIGO_SIN_DETALLE) {
+        codificarEntradaCuarentena(motivo, bruto, std::string(), entrada);
+        return;
+    }
+    if (codigo < PRIMER_CODIGO_DESCRIPTOR) {
+        codificarEntradaCuarentena(motivo, bruto, DETALLE_RETENIDO_SIN_DETALLE, entrada);
+        return;
+    }
+    const DescriptorRetenido& d = _descriptores[codigo - PRIMER_CODIGO_DESCRIPTOR];
+    if (d.modoSello == 0) {
+        codificarEntradaCuarentena(motivo, bruto, d.detalle, entrada);
+        return;
+    }
+    SelloTiempo sello;
+    sello.calidad = (CalidadTiempo)d.calidad;
+    sello.epoch = d.modoSello == 1 ? leerU32(&bruto[12]) : leerU32(&bruto[16]) + d.desplazamiento;
+    codificarEntradaCuarentena(motivo, bruto, d.detalle, entrada, &sello);
 }
 
 int ColaLecturas::_buscarRetenido(uint32_t id) const {
@@ -484,8 +562,8 @@ uint32_t ColaLecturas::_segmentosFueraDeFifo() const {
 uint32_t ColaLecturas::retenidosEnCola() const {
     uint32_t n = 0;
     for (const auto& r : _retenidos) {
-        for (uint8_t b : r.mapa) {
-            for (; b != 0; b &= (uint8_t)(b - 1)) n++;
+        for (uint32_t pos = 0; pos < MAX_REGISTROS_SEGMENTO_RETENIDO; ++pos) {
+            if (r.tiene(pos)) n++;
         }
     }
     return n;
@@ -493,17 +571,28 @@ uint32_t ColaLecturas::retenidosEnCola() const {
 
 void ColaLecturas::_cargarRetenidos() {
     _retenidos.clear();
+    for (auto& d : _descriptores) d = DescriptorRetenido();
     std::vector<uint8_t> buf(TAM_RETENIDOS);
     if (!_almacen.leerMeta(META_RETENIDOS, buf.data(), buf.size())) return;
-    if (buf[0] != 'R' || buf[1] != 'T' || buf[2] != 'N' || buf[3] != '1') return;
+    if (buf[0] != 'R' || buf[1] != 'T' || buf[2] != 'N' || buf[3] != '2') return;
     if (crc32(buf.data(), TAM_RETENIDOS - 4) != leerU32(&buf[TAM_RETENIDOS - 4])) return;
+    for (uint32_t k = 0; k < MAX_DESCRIPTORES_RETENIDOS; ++k) {
+        const uint8_t* e = &buf[8 + k * TAM_DESCRIPTOR_RETENIDO];
+        DescriptorRetenido d;
+        d.motivo = e[0];
+        d.modoSello = e[1];
+        d.calidad = e[2];
+        d.desplazamiento = leerU32(e + 4);
+        const size_t largo = std::min<size_t>(e[3], TAM_DETALLE_CUARENTENA);
+        d.detalle.assign((const char*)(e + 8), largo);
+        _descriptores[k] = d;
+    }
     const uint32_t n = std::min<uint32_t>(leerU32(&buf[4]), MAX_SEGMENTOS_RETENIDOS);
     for (uint32_t k = 0; k < n; ++k) {
-        const uint8_t* e = &buf[8 + k * TAM_ENTRADA_RETENIDO];
+        const uint8_t* e = &buf[DESP_SEGMENTOS_RETENIDOS + k * TAM_ENTRADA_RETENIDO];
         SegmentoRetenido r;
         r.id = leerU32(e);
-        std::memcpy(r.mapa, e + 4, sizeof(r.mapa));
-        std::memcpy(r.motivos, e + 4 + sizeof(r.mapa), sizeof(r.motivos));
+        std::memcpy(r.codigos, e + 4, sizeof(r.codigos));
         if (!r.vacio()) _retenidos.push_back(r);
     }
     std::sort(_retenidos.begin(), _retenidos.end(),
@@ -515,26 +604,40 @@ bool ColaLecturas::_persistirRetenidos() {
     buf[0] = 'R';
     buf[1] = 'T';
     buf[2] = 'N';
-    buf[3] = '1';
+    buf[3] = '2';
     const uint32_t n = (uint32_t)std::min<size_t>(_retenidos.size(), MAX_SEGMENTOS_RETENIDOS);
     ponerU32(&buf[4], n);
+    for (uint32_t k = 0; k < MAX_DESCRIPTORES_RETENIDOS; ++k) {
+        // Una entrada sin referencias se escribe en cero: no deja rastro de más.
+        if (_descriptores[k].motivo == 0 || !_descriptorReferenciado(k)) continue;
+        const DescriptorRetenido& d = _descriptores[k];
+        uint8_t* e = &buf[8 + k * TAM_DESCRIPTOR_RETENIDO];
+        e[0] = d.motivo;
+        e[1] = d.modoSello;
+        e[2] = d.calidad;
+        e[3] = (uint8_t)std::min<size_t>(d.detalle.size(), TAM_DETALLE_CUARENTENA);
+        ponerU32(e + 4, d.desplazamiento);
+        std::memcpy(e + 8, d.detalle.data(), e[3]);
+    }
     for (uint32_t k = 0; k < n; ++k) {
-        uint8_t* e = &buf[8 + k * TAM_ENTRADA_RETENIDO];
+        uint8_t* e = &buf[DESP_SEGMENTOS_RETENIDOS + k * TAM_ENTRADA_RETENIDO];
         ponerU32(e, _retenidos[k].id);
-        std::memcpy(e + 4, _retenidos[k].mapa, sizeof(_retenidos[k].mapa));
-        std::memcpy(e + 4 + sizeof(_retenidos[k].mapa), _retenidos[k].motivos, sizeof(_retenidos[k].motivos));
+        std::memcpy(e + 4, _retenidos[k].codigos, sizeof(_retenidos[k].codigos));
     }
     ponerU32(&buf[TAM_RETENIDOS - 4], crc32(buf.data(), TAM_RETENIDOS - 4));
     return _almacen.escribirMeta(META_RETENIDOS, buf.data(), buf.size());
 }
 
-bool ColaLecturas::_retenerCabeza(MotivoCuarentena motivo) {
+bool ColaLecturas::_retenerCabeza(MotivoCuarentena motivo, const std::string& detalle,
+                                  const SelloTiempo* sello, const uint8_t bruto[TAM_REGISTRO]) {
     if (!_config.retenerSinEspacio || _segmentos.empty()) return false;
     if (_config.registrosPorSegmento > MAX_REGISTROS_SEGMENTO_RETENIDO) return false;
     const uint32_t id = _segmentos[0].id;
     int k = _buscarRetenido(id);
     const bool nuevo = k < 0;
     SegmentoRetenido antes;
+    DescriptorRetenido descriptoresAntes[MAX_DESCRIPTORES_RETENIDOS];
+    for (uint32_t d = 0; d < MAX_DESCRIPTORES_RETENIDOS; ++d) descriptoresAntes[d] = _descriptores[d];
     if (nuevo) {
         const uint32_t tope = std::min<uint32_t>(_config.maxSegmentosRetenidos, MAX_SEGMENTOS_RETENIDOS);
         if (_retenidos.size() >= tope) return false;
@@ -547,12 +650,18 @@ bool ColaLecturas::_retenerCabeza(MotivoCuarentena motivo) {
     } else {
         antes = _retenidos[(size_t)k];
     }
-    _retenidos[(size_t)k].poner(_cursorIndice, motivo);
+    const uint8_t codigo = _codigoRetenido(motivo, detalle, sello, bruto);
+    if (codigo == 0) {
+        if (nuevo) _retenidos.erase(_retenidos.begin() + k);
+        return false;
+    }
+    _retenidos[(size_t)k].poner(_cursorIndice, codigo);
     // Sin la anotación persistida, avanzar el cursor podría borrar el segmento
     // en el próximo arranque: se deshace y se cae al descarte con evidencia.
     if (!_persistirRetenidos()) {
         if (nuevo) _retenidos.erase(_retenidos.begin() + k);
         else       _retenidos[(size_t)k] = antes;
+        for (uint32_t d = 0; d < MAX_DESCRIPTORES_RETENIDOS; ++d) _descriptores[d] = descriptoresAntes[d];
         return false;
     }
     _retenidosHistorico++;
@@ -586,7 +695,7 @@ bool ColaLecturas::_desalojarRetenido() {
         _perdidas.cuarentenaDescartados += n;
         _perdidas.descarteBoot = leerU32(&bruto[4]);
         _perdidas.descarteSeq = leerU32(&bruto[8]);
-        _perdidas.descarteMotivo = (uint8_t)r.motivo(ultimo);
+        _perdidas.descarteMotivo = (uint8_t)_motivoDeCodigo(r.codigo(ultimo), _descriptores);
         _persistencia.guardar(_perdidas);
         _retenidos.erase(_retenidos.begin() + (long)k);
         _persistirRetenidos();
@@ -614,7 +723,7 @@ bool ColaLecturas::leerRetenido(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUA
             if (!_almacen.leer(r.id, (size_t)pos * TAM_REGISTRO, bruto, TAM_REGISTRO)) {
                 std::memset(bruto, 0, TAM_REGISTRO);
             }
-            codificarEntradaCuarentena(r.motivo(pos), bruto, DETALLE_RETENIDO, entrada);
+            _entradaRetenido(r.codigo(pos), bruto, entrada);
             return true;
         }
     }
@@ -639,7 +748,7 @@ uint32_t ColaLecturas::migrarRetenidos(uint32_t max) {
                 std::memset(bruto, 0, TAM_REGISTRO);
             }
             uint8_t entrada[TAM_ENTRADA_CUARENTENA];
-            codificarEntradaCuarentena(r.motivo(pos), bruto, DETALLE_RETENIDO, entrada);
+            _entradaRetenido(r.codigo(pos), bruto, entrada);
             const size_t escritos = _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA);
             if (escritos != TAM_ENTRADA_CUARENTENA) {
                 if (escritos > 0) _alinearCuarentena();

@@ -716,8 +716,10 @@ void test_rechazo_sin_espacio_se_retiene_en_su_segmento_y_la_fifo_sigue(void) {
     TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
     TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::CrcInvalido);
     TEST_ASSERT_FALSE(cola.leerRetenido(3, entrada));
+    TEST_ASSERT_EQUAL_STRING("", e.detalle.c_str());  // un corrupto no tiene motivo del backend
+    TEST_ASSERT_TRUE(cola.leerRetenido(0, entrada));
     const std::string j = core::exportarEntradaCuarentena(0, entrada, sizeof(entrada));
-    TEST_ASSERT_TRUE(j.find("retenido_en_cola") != std::string::npos);
+    TEST_ASSERT_TRUE(j.find("\"detalle\":\"lectura_invalida\"") != std::string::npos);
 }
 
 /// Tras un reinicio los retenidos siguen en flash y no vuelven a la FIFO.
@@ -772,7 +774,7 @@ void test_retenidos_pasan_a_cuarentena_cuando_hay_espacio(void) {
     core::EntradaCuarentena e;
     TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(&a.cuarentena[0], core::TAM_ENTRADA_CUARENTENA, e));
     TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::RechazadoBackend);
-    TEST_ASSERT_EQUAL_STRING("retenido_en_cola", e.detalle.c_str());
+    TEST_ASSERT_EQUAL_STRING("lectura_invalida", e.detalle.c_str());
     TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)e.registro[8]);
 }
 
@@ -833,6 +835,139 @@ void test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia(void) {
     TEST_ASSERT_EQUAL_UINT32(10, p.guardado.descarteSeq);
     TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)a.segmentos.count(1));
     TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)a.segmentos.count(2));
+}
+
+/// Transmisor que rechaza todo con un motivo distinto por envío.
+class TransmisorMotivos : public core::Transmisor {
+public:
+    std::vector<std::string> motivos;
+    size_t i = 0;
+    std::string ultimo;
+    core::ResultadoEnvio enviar(const core::RegistroLectura&) override {
+        ultimo = i < motivos.size() ? motivos[i] : std::string("otro");
+        ++i;
+        return ResultadoEnvio::Rechazado;
+    }
+    std::string motivoRechazo() const override { return ultimo; }
+};
+
+/// HU-07 esc. 1 («conservando payload, identidad y motivo»): un retenido
+/// conserva el motivo del backend y la hora con la que salió, en la
+/// exportación, tras un reinicio y al pasar luego a la cuarentena.
+void test_retenido_conserva_motivo_del_backend_y_hora_publicada(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    {
+        core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+        cola.montar();
+        guardarN(cola, 1, 12);
+        TransmisorGuion tx;
+        tx.guion = {ResultadoEnvio::Rechazado, ResultadoEnvio::Rechazado};
+        tx.motivo = "dispositivo_no_autorizado";
+        tx.haySello = true;
+        tx.sello.calidad = core::CalidadTiempo::Retrofechado;  // no es la época del registro
+        tx.sello.epoch = 1790999999u;
+        core::drenar(cola, tx, 100);
+        TEST_ASSERT_EQUAL_UINT32(2, cola.retenidosEnCola());
+    }
+    core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+    cola.montar();
+    TEST_ASSERT_EQUAL_UINT32(2, cola.retenidosEnCola());
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    core::EntradaCuarentena e;
+    for (uint32_t k = 0; k < 2; ++k) {
+        TEST_ASSERT_TRUE(cola.leerRetenido(k, entrada));
+        TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+        TEST_ASSERT_TRUE(e.integra);
+        TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::RechazadoBackend);
+        TEST_ASSERT_EQUAL_STRING("dispositivo_no_autorizado", e.detalle.c_str());
+        TEST_ASSERT_TRUE(e.haySello);
+        TEST_ASSERT_TRUE(e.sello.calidad == core::CalidadTiempo::Retrofechado);
+        TEST_ASSERT_EQUAL_UINT32(1790999999u, e.sello.epoch);
+        TEST_ASSERT_EQUAL_UINT32(k + 1, (uint32_t)e.registro[8]);
+    }
+
+    a.libres = 1024 * 1024;
+    TransmisorGuion tx;
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_INT(2, r.retenidosMigrados);
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(&a.cuarentena[0], core::TAM_ENTRADA_CUARENTENA, e));
+    TEST_ASSERT_EQUAL_STRING("dispositivo_no_autorizado", e.detalle.c_str());
+    TEST_ASSERT_TRUE(e.haySello);
+    TEST_ASSERT_EQUAL_UINT32(1790999999u, e.sello.epoch);
+    const std::string j = core::exportarEntradaCuarentena(0, &a.cuarentena[0], core::TAM_ENTRADA_CUARENTENA);
+    TEST_ASSERT_TRUE(j.find("\"time_quality\":\"sntp_backfilled\"") != std::string::npos);
+}
+
+/// Una lectura con SNTP sale con su propia época: el retenido la reconstruye
+/// del registro y conserva la calidad.
+void test_retenido_con_hora_de_captura_la_conserva(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    core::ColaLecturas cola(a, p, configSinEspacio(10, 10));
+    cola.montar();
+    guardarN(cola, 1, 3);
+    TransmisorGuion tx;
+    tx.guion = {ResultadoEnvio::Rechazado};
+    tx.motivo = "fuera_de_rango";
+    tx.haySello = true;
+    tx.sello.calidad = core::CalidadTiempo::Sincronizado;
+    tx.sello.epoch = lectura(1).capturadoEpoch;
+    core::drenar(cola, tx, 100);
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    core::EntradaCuarentena e;
+    TEST_ASSERT_TRUE(cola.leerRetenido(0, entrada));
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_EQUAL_STRING("fuera_de_rango", e.detalle.c_str());
+    TEST_ASSERT_TRUE(e.sello.calidad == core::CalidadTiempo::Sincronizado);
+    TEST_ASSERT_EQUAL_UINT32(lectura(1).capturadoEpoch, e.sello.epoch);
+}
+
+/// Con más motivos distintos que entradas del diccionario de retenidos, el
+/// registro igual se retiene (no se descarta) y conserva su categoría; el
+/// detalle se marca como no conservado. Al liberarse, el diccionario se reusa.
+void test_retenidos_con_diccionario_lleno_no_se_descartan(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    a.libres = 0;
+    const uint32_t n = core::MAX_DESCRIPTORES_RETENIDOS + 2;
+    core::ColaLecturas cola(a, p, configSinEspacio(20, 10));
+    cola.montar();
+    guardarN(cola, 1, n);
+    TransmisorMotivos tx;
+    for (uint32_t k = 0; k < n; ++k) tx.motivos.push_back("motivo_" + std::to_string(k));
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_EQUAL_INT((int)n, r.retenidosSinEspacio);
+    TEST_ASSERT_EQUAL_INT(0, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_UINT32(n, cola.retenidosEnCola());
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    core::EntradaCuarentena e;
+    for (uint32_t k = 0; k < n; ++k) {
+        TEST_ASSERT_TRUE(cola.leerRetenido(k, entrada));
+        TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+        TEST_ASSERT_TRUE(e.motivo == core::MotivoCuarentena::RechazadoBackend);
+        if (k < core::MAX_DESCRIPTORES_RETENIDOS) {
+            TEST_ASSERT_EQUAL_STRING(("motivo_" + std::to_string(k)).c_str(), e.detalle.c_str());
+        } else {
+            TEST_ASSERT_EQUAL_STRING("retenido_sin_detalle", e.detalle.c_str());
+        }
+    }
+    // Se liberan todos (hay sitio otra vez): el diccionario queda libre.
+    a.libres = 1024 * 1024;
+    TransmisorGuion ok;
+    core::drenar(cola, ok, 100);
+    core::drenar(cola, ok, 100);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.retenidosEnCola());
+    a.libres = 0;
+    guardarN(cola, 100, 100);
+    TransmisorMotivos tx2;
+    tx2.motivos = {"motivo_nuevo"};
+    core::drenar(cola, tx2, 100);
+    TEST_ASSERT_TRUE(cola.leerRetenido(0, entrada));
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_EQUAL_STRING("motivo_nuevo", e.detalle.c_str());
 }
 
 /// HU-07 esc. 1 (comando `cuarentena` de la consola): cada entrada se exporta
@@ -1463,6 +1598,9 @@ void run_tests_cola(void) {
     RUN_TEST(test_retenidos_pasan_a_cuarentena_cuando_hay_espacio);
     RUN_TEST(test_segmento_retenido_cede_su_sitio_solo_cuando_hace_falta);
     RUN_TEST(test_tope_de_segmentos_retenidos_vuelve_al_descarte_con_evidencia);
+    RUN_TEST(test_retenido_conserva_motivo_del_backend_y_hora_publicada);
+    RUN_TEST(test_retenido_con_hora_de_captura_la_conserva);
+    RUN_TEST(test_retenidos_con_diccionario_lleno_no_se_descartan);
     RUN_TEST(test_particiones_alojan_la_capacidad_nominal);
     RUN_TEST(test_el_cerrojo_no_se_sostiene_durante_el_envio);
     RUN_TEST(test_fifo_estricto_entre_segmentos);
