@@ -163,20 +163,21 @@ static core::RegistroLectura capturar() {
     alimentarWatchdog();
     core::fijarSHT31(r, sht31.leer());  // independiente del DS18B20
 
+    // HU-04: sin MC-38 (esc. 4) la puerta queda vacía: door_open = null y
+    // mc38_status = "not_installed" (core::fijarPuerta, pruebas nativas).
+    core::LecturaPuerta puerta;
 #if MC38_INSTALADO
-    r.poner(core::BANDERA_MC38_INSTALADO, true);
-    r.poner(core::BANDERA_PUERTA_ABIERTA, mc38.huboApertura());
-    const uint32_t abiertaS = mc38.segundosAbiertaEnVentana();
-    const uint32_t rachaS = mc38.rachaSegundos();
-    r.puertaAbiertaS = (uint16_t)(abiertaS > 65535u ? 65535u : abiertaS);
+    puerta.huboApertura = mc38.huboApertura();
+    puerta.abiertaEnVentanaS = mc38.segundosAbiertaEnVentana();
     // HU-35: la apertura en curso viaja desde el primer segundo, no solo
     // pasado un umbral. `door_open_s` solo cuenta dentro de la ventana de
     // muestreo y nunca supera el intervalo, así que no sirve para decir
     // cuánto lleva abierta la puerta. El umbral del aviso lo aplica el
     // backend (PUERTA_UMBRAL_PROLONGADA_SEGUNDOS).
-    r.puertaRachaS = (uint16_t)(rachaS > 65535u ? 65535u : rachaS);
+    puerta.rachaS = mc38.rachaSegundos();
     mc38.cerrarVentana();
 #endif
+    core::fijarPuerta(r, MC38_INSTALADO != 0, puerta);
 
     r.fwMayor = FW_MAYOR;
     r.fwMenor = FW_MENOR;
@@ -417,8 +418,10 @@ static void imprimirEstado() {
                   (unsigned long)sht31.recuperaciones());
     Serial.printf("flash_cifrada=%d arranque_seguro=%d\n", esp_flash_encryption_enabled() ? 1 : 0,
                   esp_secure_boot_enabled() ? 1 : 0);
-    Serial.printf("reloj=%s | buffer: pendientes=%lu/%lu ocupacion=%u%% libres=%luKB cuarentena=%lu\n",
-                  relojSincronizado() ? "sntp_synced" : "unsynced", (unsigned long)buffer.pendientes(),
+    Serial.printf("reloj=%s espera_hora_connect=%lus | buffer: pendientes=%lu/%lu ocupacion=%u%% libres=%luKB "
+                  "cuarentena=%lu\n",
+                  relojSincronizado() ? "sntp_synced" : "unsynced",
+                  (unsigned long)(mqtt.esperaHoraMs() / 1000), (unsigned long)buffer.pendientes(),
                   (unsigned long)buffer.capacidad(), (unsigned)buffer.ocupacionPct(),
                   (unsigned long)(buffer.bytesLibres() / 1024), (unsigned long)buffer.cuarentenados());
     Serial.printf("perdidas: total=%lu episodio=%lu abierto=%d | heap=%lu (min %lu)\n",
@@ -954,8 +957,12 @@ static void consolidarTokenRelevo() {
 /// si no lo logra en el plazo, la invalida y el bootloader vuelve a la anterior.
 static void verificarArranqueOTA() {
     if (!g_imagenAPrueba) return;
+    // HU-09 esc. 2: el tiempo con el CONNECT retenido por falta de hora no
+    // cuenta; revertir en un local sin NTP volvería a una imagen que conecta
+    // sin comprobar la vigencia del certificado (ADR-14).
+    static bool prorrogaAvisada = false;
     switch (core::evaluarArranque(true, g_capturoLectura, g_conectoBroker, millis(),
-                                  OTA_PLAZO_VERIFICACION_MS)) {
+                                  OTA_PLAZO_VERIFICACION_MS, mqtt.retenidoSinHoraMs())) {
         case core::DecisionArranque::Confirmar: {
             confirmarImagen();
             g_imagenAPrueba = false;
@@ -971,6 +978,14 @@ static void verificarArranqueOTA() {
             LOG_E("OTA", "La imagen nueva no capturo y conecto a tiempo: se revierte a la anterior.");
             desconectarConAviso("ota_revertida");
             revertirImagen();  // no vuelve
+            break;
+        case core::DecisionArranque::ProrrogaSinHora:
+            if (!prorrogaAvisada) {
+                prorrogaAvisada = true;
+                LOG_E("OTA", "Imagen a prueba sin hora SNTP tras %lu s: no se confirma ni se revierte; el plazo "
+                             "corre solo con hora (HU-09, ADR-14).",
+                      (unsigned long)(millis() / 1000));
+            }
             break;
         default:
             break;

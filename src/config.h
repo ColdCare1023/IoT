@@ -109,6 +109,14 @@
 #define DNS_PEOR_BLOQUEO_MS       21000
 #define ACK_LOGICO_TIMEOUT_MS     8000   // espera del acuse del backend tras el PUBACK
 #define CERT_CA_ARCHIVO           "/certs/root_ca.pem"
+// HU-09 esc. 2: sin hora SNTP no se puede comprobar la vigencia del certificado
+// del broker y el CONNECT (que lleva el token) NO sale. Tras este tope sin hora
+// el nodo lo registra en el log y fuerza otra consulta SNTP, y lo repite cada
+// tope; sigue SIN conectar (no hay excepción) y las lecturas, en LittleFS.
+// Mínimo 60 s (core::ESPERA_HORA_TOPE_MINIMO_MS): un valor menor no compila.
+#ifndef TLS_ESPERA_HORA_TOPE_MS
+  #define TLS_ESPERA_HORA_TOPE_MS   300000UL
+#endif
 // Buffer de lectura y de escritura de lwmqtt (cada uno). Un PUBLISH entero
 // (cabecera + tópico + carga) debe caber: el `estado_nodo` de peor caso, con
 // device_id de 50 caracteres, ocupa ~1,2 KB desde la v1.2.1

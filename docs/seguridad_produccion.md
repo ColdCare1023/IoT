@@ -90,10 +90,13 @@ Tras el procedimiento solo es posible actualizar por **OTA** (IOT-004, ver `docs
    `farmacias/<device_id>/ota`.
 4. El nodo descarga, comprueba tamaño y SHA-256, y el bootloader exige la firma de Secure Boot. La imagen
    arranca **a prueba**: se confirma (`ota_confirmada`) cuando captura una lectura y conecta con el broker;
-   si no lo logra en 15 min, vuelve a la anterior (`ota_revertida`).
+   si no lo logra en 15 min, vuelve a la anterior (`ota_revertida`). El tiempo con el CONNECT retenido
+   por falta de hora SNTP no cuenta (ADR-14).
 
 Para retirar del servicio una versión vulnerable, subir `CONFIG_BOOTLOADER_APP_SECURE_VERSION` en
 `seguridad_produccion.sdkconfig`: el eFuse anti-rollback impide volver a imágenes con un valor menor.
+El eFuse se actualiza recién cuando la imagen nueva se **confirma** (`esp_ota_mark_app_valid_cancel_rollback`):
+durante el arranque a prueba la anterior sigue siendo arrancable y una reversión vuelve a ella.
 
 ## Estado de verificación en este repositorio
 

@@ -17,7 +17,7 @@
 | **Conectar MC-38 al pin acordado** | `[HW]` | Reed switch en GPIO 27 a GND con pull-up interno. | **PASS** | `[MC38] GPIO27, estado inicial: cerrada.` |
 | **Verificar evento de apertura** | `[FW]` | Cada cambio estable genera un evento `puerta` con la hora del cambio; la telemetría resume la ventana (`door_open`, `door_open_s`). | **PASS** | Sección 3 y 4 |
 | **Apertura prolongada (esc. 3)** | `[FW]` | Con la puerta abierta más de 60 s el payload agrega `door_open_streak_s`. | **PASS** | Lectura a 48 s: `null`; a 78 s: `78` (sección 4) |
-| **Probar codificación sin MC-38** | `[FW]` | `door_open = null`, `mc38_status = not_installed`. | **PASS (host)** | `test_payload_sin_mc38_door_open_null`; compila con `-DMC38_INSTALADO=0` |
+| **Probar codificación sin MC-38** | `[FW]` | `door_open = null`, `mc38_status = not_installed`. | **PASS (host)** | `test_payload_sin_mc38_door_open_null`, `test_hu04_esc4_fijar_puerta_sin_mc38_tras_littlefs_door_open_null` (29/11/2026: `core::fijarPuerta`, la función que usa `capturar()`, con el sensor no instalado, y el registro de LittleFS; prueba de códec y contrato, no ejecuta `capturar()`); compila con `-DMC38_INSTALADO=0` en el entorno `sin_mc38`, que el CI compila desde el 29/11/2026 (sin registro de una ejecución del CI todavía) |
 | **Registrar evidencia** | `[QA]` | Logs de hardware guardados. | **PASS** | Este documento |
 
 ---
@@ -50,5 +50,8 @@
 ```
 
 ## 5. Pendiente / fuera de alcance de esta evidencia
+- Esc. 4 sin MC-38: compilación (`pio run -e sin_mc38`) y prueba nativa, sin ensayo en hardware. Sigue
+  abierta la decisión de alcance (MC-38 obligatorio desde el 06/11 frente al escenario 4) y el modelo
+  preventivo en sombra que no clasifica sin puerta (Backend); no se resuelven en el firmware.
 - Los eventos `puerta` se publican cuando hay conexión; si el nodo se reinicia sin red antes de publicarlos se pierden (el resumen por ventana sí queda en LittleFS).
 - **Corregido en software en la v1.2.1** (rama `fix/firmware-r2`): los cambios de puerta se guardan en LittleFS (`/tt/puerta.bin`) hasta su PUBACK y se publican con la hora del cambio. Falta repetirlo en hardware: ensayo 4 de [`H1_validacion_en_hardware_pendiente.md`](H1_validacion_en_hardware_pendiente.md).

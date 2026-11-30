@@ -173,7 +173,9 @@ redirecciones, con la misma CA de confianza que usa para el broker (el servidor 
 estar en el paquete de `data/certs/root_ca.pem`), exige `Content-Length == tamano` y solo activa la
 imagen si su SHA-256 coincide con la orden. Con Secure Boot (entorno `produccion`) el bootloader
 exige además la firma. La imagen nueva arranca **a prueba**: se confirma cuando captura una lectura
-y conecta con el broker; si no lo logra en 15 min (`OTA_PLAZO_VERIFICACION_MS`) se revierte.
+y conecta con el broker; si no lo logra en 15 min (`OTA_PLAZO_VERIFICACION_MS`) se revierte. El tiempo
+en que el CONNECT está retenido por falta de hora SNTP (HU-09 esc. 2) no cuenta si la imagen captura:
+mientras tanto el despliegue sigue `enviado` (no hay evento hasta que conecta o se revierte).
 Mientras una imagen está a prueba no se instala otra.
 
 El backend deja el despliegue `enviado` al publicar la orden y lo cierra con el evento del nodo:

@@ -20,6 +20,10 @@ void iniciarReloj(uint32_t bootId);
 /// que se llama la primera vez que hay Wi-Fi.
 void arrancarSNTP();
 
+/// HU-09 esc. 2: fuerza una nueva consulta SNTP (o la arranca si aún no). La
+/// usa el cliente MQTT cuando la espera de la hora supera su tope.
+void reintentarSNTP();
+
 uint32_t uptimeSegundos();
 bool relojSincronizado();
 core::BaseTiempo baseTiempo();

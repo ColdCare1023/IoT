@@ -3,6 +3,7 @@
  */
 #include <unity.h>
 
+#include "core/Certificado.h"
 #include "core/Ota.h"
 #include "core/Sha256.h"
 
@@ -79,10 +80,51 @@ void test_ota_arranque_a_prueba(void) {
     TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, plazo, plazo) == DecisionArranque::Revertir);
 }
 
+// IOT-004 + HU-09 esc. 2 (revisión del 29/11/2026): en un local sin NTP la
+// imagen nueva retiene el CONNECT (sin hora no se comprueba el certificado) y a
+// los 15 min se revertía a la anterior, que conecta sin comprobar la vigencia:
+// la OTA deshacía sola la corrección. El tiempo retenido sin hora no cuenta.
+void test_ota_iot004_hu09_connect_retenido_sin_hora_no_revierte(void) {
+    using core::DecisionArranque;
+    const uint32_t plazo = 15u * 60u * 1000u;
+    // Capturó, nunca tuvo hora (toda la espera retenida): se prorroga, no se revierte.
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, plazo, plazo, plazo) ==
+                     DecisionArranque::ProrrogaSinHora);
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, 10u * plazo, plazo, 10u * plazo - 2000u) ==
+                     DecisionArranque::ProrrogaSinHora);
+    // Llegó la hora: el plazo cuenta solo el tiempo con hora.
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, 2u * plazo - 1u, plazo, plazo) ==
+                     DecisionArranque::ProrrogaSinHora);
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, 2u * plazo, plazo, plazo) == DecisionArranque::Revertir);
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, true, 2u * plazo, plazo, plazo) == DecisionArranque::Confirmar);
+    // Sin captura la imagen está rota: se revierte aunque falte la hora.
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, false, false, plazo, plazo, plazo) == DecisionArranque::Revertir);
+    // Antes del plazo, igual que siempre.
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, 1000, plazo, 1000) == DecisionArranque::Esperar);
+    // Un retenido mayor que el tiempo transcurrido (valor corrupto) no da la vuelta.
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, plazo, plazo, 0xFFFFFFFFu) ==
+                     DecisionArranque::ProrrogaSinHora);
+}
+
+void test_ota_iot004_hu09_espera_de_hora_acumula_lo_retenido(void) {
+    core::EsperaHoraCertificado espera(300000);
+    TEST_ASSERT_EQUAL_UINT32(0, espera.retenidoTotalMs(1000));
+    espera.registrarSinHora(1000);
+    espera.registrarSinHora(61000);
+    TEST_ASSERT_EQUAL_UINT32(60000, espera.retenidoTotalMs(61000));
+    espera.registrarHora();  // la espera duró hasta la última vuelta sin hora (61 s)
+    TEST_ASSERT_EQUAL_UINT32(60000, espera.retenidoTotalMs(500000));
+    // Una segunda espera (SNTP perdido tras un reinicio de lwIP, por ejemplo) suma.
+    espera.registrarSinHora(600000);
+    TEST_ASSERT_EQUAL_UINT32(70000, espera.retenidoTotalMs(610000));
+}
+
 void run_tests_ota(void) {
     RUN_TEST(test_ota_version_se_parsea_y_compara);
     RUN_TEST(test_ota_orden_valida);
     RUN_TEST(test_ota_orden_invalida_se_rechaza_con_motivo);
     RUN_TEST(test_ota_sha256_por_partes_igual_que_de_una_vez);
     RUN_TEST(test_ota_arranque_a_prueba);
+    RUN_TEST(test_ota_iot004_hu09_connect_retenido_sin_hora_no_revierte);
+    RUN_TEST(test_ota_iot004_hu09_espera_de_hora_acumula_lo_retenido);
 }

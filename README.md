@@ -108,6 +108,7 @@ Otros comandos: `estado`, `rssi` (protocolo C-5), `ayuda`.
 | Flag | Defecto | Uso |
 |---|---|---|
 | `DEVICE_ID` | `ESP32_FARMACIA_01` | Identidad (NVS `device_id` la reemplaza) |
-| `MC38_INSTALADO` | `1` | `0` sin sensor de puerta |
+| `MC38_INSTALADO` | `1` | `0` sin sensor de puerta (entorno `sin_mc38`, compilado en el CI) |
+| `TLS_ESPERA_HORA_TOPE_MS` | `300000` | HU-09: tope de espera de SNTP antes de avisar y reintentarlo (mínimo 60000; menos no compila); sin hora el nodo no conecta |
 | `BUFFER_MAX_SEGMENTOS` | `300` | Reducir solo para pruebas de saturación |
 | `LOG_NIVEL_INFO` | `1` | `0` silencia `LOG_I` (`[CAP]` y `[BOOT]` se mantienen) |

@@ -94,6 +94,18 @@ void fijarDS18B20(RegistroLectura& r, const LecturaSensor& lectura);
 /// Rellena temperatura y humedad del SHT31.
 void fijarSHT31(RegistroLectura& r, const LecturaSHT31& lectura);
 
+/// Ventana de muestreo del MC-38 (HU-04, HU-35).
+struct LecturaPuerta {
+    bool huboApertura = false;       ///< hubo apertura en la ventana
+    uint32_t abiertaEnVentanaS = 0;  ///< segundos abierta dentro de la ventana
+    uint32_t rachaS = 0;             ///< apertura en curso (0 si está cerrada)
+};
+
+/// HU-04: rellena la puerta. Sin MC-38 instalado (esc. 4) limpia banderas y
+/// contadores e ignora `puerta`: el payload sale con door_open = null y
+/// mc38_status = "not_installed". Los segundos saturan en 65535.
+void fijarPuerta(RegistroLectura& r, bool mc38Instalado, const LecturaPuerta& puerta);
+
 }  // namespace core
 
 #endif  // CORE_REGISTRO_H

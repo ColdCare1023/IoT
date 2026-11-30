@@ -135,8 +135,38 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   lo comprueba aparte (`core::evaluarVigencia`, pruebas nativas): tras el handshake y ANTES del CONNECT
   (que lleva el token) revisa `notBefore`/`notAfter` de toda la cadena enviada por el broker con la hora
   SNTP. Vencido, aún no válido o fecha corrupta → se cierra el socket sin enviar credenciales y cuenta
-  como intento fallido (backoff). Sin hora todavía, la sesión se abre con CA y nombre validados y la
-  vigencia se revisa en cuanto llega SNTP; si no es vigente, se corta (el broker publica el LWT).
+  como intento fallido (backoff).
+- **Sin hora SNTP (corregido el 29/11/2026).** Antes, sin hora la sesión se abría con CA y nombre validados
+  y la vigencia se revisaba al llegar SNTP: con un certificado vencido el token ya había salido, lo que
+  incumple «la conexión se rechaza». Ahora solo una cadena `Vigente` autoriza el CONNECT
+  (`core::decidirEnvioCredenciales`). Sin hora el nodo no intenta ni el TLS (`horaPermiteEvaluarVigencia`),
+  no cuenta un fallo del broker y vuelve a mirar en cada vuelta de la tarea de red (que alimenta el
+  watchdog); la tarea de captura no depende de la red y las lecturas se acumulan en LittleFS. SNTP reintenta
+  por su cuenta (lwIP).
+- **Tope de la espera (`TLS_ESPERA_HORA_TOPE_MS`, 5 min por defecto, `build_flags`).** Al cruzarlo, y luego
+  cada tope, el nodo lo registra en el log y fuerza otra consulta SNTP (`esp_sntp_restart`,
+  `core::EsperaHoraCertificado`). Tras el tope el nodo **sigue sin conectar**: no hay excepción, porque
+  conectar sin poder comprobar la vigencia es justo lo que prohíbe el criterio. El costo es que un local sin
+  acceso a NTP no transmite: las lecturas esperan en LittleFS (~83 h a 10 s) y el backend ve el LWT o la
+  ausencia de datos. La consola `estado` muestra `espera_hora_connect`.
+- **Mínimo del tope: 60 s (`core::ESPERA_HORA_TOPE_MINIMO_MS`).** Cada aviso llama a `esp_sntp_restart`, que
+  cancela la consulta en curso; una consulta tarda hasta 41 s en el peor caso (retardo de arranque aleatorio
+  de 5 s + DNS 21 s + 15 s de espera de respuesta). Con un tope de 0 o de pocos segundos la tarea de red
+  (una vuelta cada ~500 ms) reiniciaba SNTP antes de que respondiera y el nodo no volvía a conectar. Un
+  `TLS_ESPERA_HORA_TOPE_MS` menor no compila (`static_assert`) y la clase eleva al mínimo cualquier valor
+  inferior.
+- **Interacción con la OTA (IOT-004).** Una imagen a prueba que retiene el CONNECT sin hora no se revierte por
+  eso a la anterior (que conectaría sin comprobar la vigencia): ver ADR-14, con sus límites.
+- **`CONFIG_MBEDTLS_HAVE_TIME_DATE`: no se habilita por ahora.** Los entornos `esp32dev` y `demo` enlazan las
+  librerías precompiladas de Arduino-ESP32 3.3.12 (su `sdkconfig` trae `# CONFIG_MBEDTLS_HAVE_TIME_DATE is
+  not set`); cambiarlo exige `custom_sdkconfig`, es decir, la compilación híbrida de pioarduino, que
+  descarga ESP-IDF y recompila el framework. `produccion` ya la usa y técnicamente admite la opción en
+  `seguridad_produccion.sdkconfig`, pero (1) no se ha compilado ni ensayado con ella; (2) mbedTLS usaría la
+  hora del sistema, que SNTP fija aunque `core::evaluarSincronizacion` (IOT-007) haya descartado el salto,
+  mientras que la comprobación propia usa la base filtrada; y (3) sin hora rechazaría todo handshake
+  (también el HTTPS de la OTA), que es igual de seguro que la espera actual. Queda como refuerzo opcional
+  de `produccion`, pendiente de compilarlo y ensayarlo en banco; la comprobación de `core::evaluarVigencia`
+  sigue siendo el control en todos los entornos.
 - **Riesgo aceptado.** SNTP no está autenticado: una hora falsa en la primera sincronización del arranque
   puede hacer parecer vencido un certificado vigente. El efecto es que el nodo no conecta (las lecturas
   siguen en LittleFS), no que acepte un broker ajeno: la CA y el nombre se validan sin depender del reloj.
@@ -181,6 +211,21 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
 - **Vuelta atrás.** `verifyRollbackLater()` deja la imagen nueva *a prueba*: se confirma cuando captura una
   lectura y conecta con el broker; si no lo logra en 15 min se invalida y el bootloader vuelve a la
   anterior, que lo informa con `ota_revertida`. Una imagen a prueba no acepta otra OTA.
+- **Sin hora SNTP durante la prueba (29/11/2026, HU-09 esc. 2).** La imagen que retiene el CONNECT por falta
+  de hora (ADR-12) no podía conectar en un local sin NTP: a los 15 min se revertía a la anterior, que en las
+  versiones previas conecta y envía el token sin comprobar la vigencia del certificado. La OTA deshacía sola
+  la corrección. Ahora, si la imagen capturó, el tiempo con el CONNECT retenido sin hora no cuenta para el
+  plazo (`core::evaluarArranque`, `DecisionArranque::ProrrogaSinHora`, pruebas nativas): ni se confirma ni se
+  revierte, se registra una vez en el log y el plazo corre en cuanto llega la hora. Sin captura la imagen se
+  revierte igual (está rota).
+- **Límites de esa prórroga.** (1) El anti-rollback por `secure_version` NO lo cubre: el eFuse sube solo al
+  confirmar la imagen (`esp_ota_mark_app_valid_cancel_rollback`), así que durante la prueba la anterior sigue
+  siendo arrancable aunque la nueva tenga un `secure_version` mayor. (2) Un reinicio con la imagen aún a
+  prueba (corte de energía, watchdog) hace que el bootloader la marque abortada y vuelva a la anterior: en un
+  local sin NTP y con cortes, la reversión a la versión sin la corrección sigue siendo posible. Cerrarlo del
+  todo exige confirmar la imagen sin conexión con el broker o no ofrecer la versión anterior como respaldo;
+  **pendiente de decisión** (afecta a la garantía de vuelta atrás de IOT-004). (3) Mientras dure la prórroga
+  el despliegue queda `enviado` en el backend. Hoy no es explotable: el nodo de campo no tiene OTA activa.
 - **Resultado.** Solo el nodo cierra el despliegue en el backend (`ota_confirmada`, `ota_fallida`,
   `ota_rechazada`, `ota_revertida`).
 - **Verificado.** Pruebas nativas de la orden, versiones, SHA-256 por partes (vectores FIPS) y decisión de
