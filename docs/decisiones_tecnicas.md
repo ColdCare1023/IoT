@@ -21,10 +21,19 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   (`fs_montaje`: formateos, `boot_id` del último, montajes con reintento, intentos fallidos) ANTES de
   formatear; el evento `arranque` la publica. Sin la partición etiquetada no se formatea nada. Límite:
   sin montar no hay forma de separar archivos corruptos de válidos; el descarte selectivo lo hace
-  `ColaLecturas::montar` sobre un volumen que monta. **Pendiente de decisión del equipo:** formatear
-  tras los reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`, comportamiento previo: continuidad del
-  monitoreo) o no formatear (`=0`: la partición queda intacta para un volcado con `esptool read_flash`
-  y el nodo opera sin buffer, contando cada lectura como perdida).
+  `ColaLecturas::montar` sobre un volumen que monta. Los reintentos cubren un fallo transitorio;
+  ante un superbloque dañado (fallo determinista) rara vez ayudan, y con el valor por defecto se
+  sigue formateando la partición entera: en ese caso el criterio de HU-06 esc. 2 ("descartar
+  únicamente archivos comprobadamente corruptos") **no se cumple**. **Pendiente de decisión del
+  equipo:** formatear tras los reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`, comportamiento previo:
+  continuidad del monitoreo) o no formatear (`=0`: el nodo opera sin buffer, contando cada lectura
+  como perdida, y la partición queda intacta). Intacta no equivale a recuperable: en el entorno
+  `produccion` la descarga UART está desactivada por eFuse (`seguridad_produccion.sdkconfig`) y
+  littlefs va cifrada (`partitions_produccion.csv`), así que un volcado con `esptool read_flash` es
+  imposible en un nodo de campo; solo serviría un comando del propio firmware que lea la partición en
+  bruto con `esp_partition_read` (descifra con la clave del chip), hoy inexistente. Otra opción, no
+  implementada: copiar a NVS el inicio de los bloques 0 y 1 (superbloque) antes de formatear, como
+  evidencia de la causa.
 
 ## ADR-02 · Liberar solo con acuse lógico; cuarentena en vez de borrar
 

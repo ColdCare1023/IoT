@@ -20,11 +20,18 @@ namespace core {
  *   3. Si no monta en ninguno, la evidencia (conteo histórico, boot_id e
  *      intentos) se escribe en NVS ANTES de formatear.
  *   4. Formatear o no (`formatearSiNoMonta`) es una DECISIÓN PENDIENTE del
- *      equipo: formatear conserva la continuidad del monitoreo pero pierde lo
- *      que hubiera en la partición; no formatear la deja intacta para un
- *      volcado (esptool read_flash) a costa de operar sin buffer, con cada
- *      lectura contada como perdida. Por defecto se mantiene el comportamiento
- *      previo (formatear).
+ *      equipo: formatear conserva la continuidad del monitoreo pero pierde
+ *      TODO lo que hubiera en la partición (con el valor por defecto, el
+ *      criterio de HU-06 esc. 2 no se cumple en este caso); no formatear la
+ *      deja intacta a costa de operar sin buffer, con cada lectura contada
+ *      como perdida. Intacta no significa recuperable: en `produccion` la
+ *      descarga UART está desactivada por eFuse y littlefs va cifrada, así que
+ *      esptool read_flash no sirve; un volcado exigiría un comando del propio
+ *      firmware (esp_partition_read), que no existe. Por defecto se mantiene
+ *      el comportamiento previo (formatear).
+ *
+ * Los reintentos cubren un fallo transitorio; ante un superbloque dañado
+ * (fallo determinista) rara vez ayudan.
  *
  * Límite: con el sistema de archivos sin montar no se puede distinguir
  * archivo por archivo cuál está corrupto (eso lo hace `ColaLecturas::montar`

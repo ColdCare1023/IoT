@@ -153,9 +153,16 @@
 #define BUFFER_INTENTOS_MONTAJE       3
 #define BUFFER_ESPERA_MONTAJE_MS      250
 // DECISIÓN PENDIENTE del equipo (HU-06 esc. 2): 1 = si no monta tras los
-// reintentos se formatea (continuidad del monitoreo; se pierde lo que hubiera,
-// como hasta ahora); 0 = no se formatea (la partición queda intacta para un
-// volcado; el nodo opera sin buffer y cuenta cada lectura como perdida).
+// reintentos se formatea la partición ENTERA (continuidad del monitoreo; se
+// pierde lo que hubiera, como hasta ahora: el criterio "descartar solo lo
+// corrupto" NO se cumple en este caso); 0 = no se formatea (el nodo opera sin
+// buffer y cuenta cada lectura como perdida). Con 0 la partición queda intacta,
+// pero en el entorno `produccion` NO se puede volcar con esptool: el modo de
+// descarga UART está desactivado por eFuse y littlefs va cifrada. Un volcado
+// solo sería posible desde el propio firmware (p. ej. un comando que lea la
+// partición con esp_partition_read, que descifra), y hoy no existe. Los
+// reintentos ayudan ante un fallo transitorio, rara vez ante un superbloque
+// dañado (fallo determinista).
 #ifndef BUFFER_FORMATEAR_SI_NO_MONTA
   #define BUFFER_FORMATEAR_SI_NO_MONTA 1
 #endif
