@@ -178,7 +178,15 @@ public:
     uint32_t avisos() const { return _avisos; }
     /// Tiempo total con el CONNECT retenido sin hora desde el arranque (esperas
     /// cerradas + la en curso). Lo usa el autodiagnóstico OTA (IOT-004).
-    uint32_t retenidoTotalMs(uint32_t ahoraMs) const { return _acumuladoMs + esperaMs(ahoraMs); }
+    ///
+    /// La espera en curso cuenta solo hasta la última vuelta vista sin hora, no
+    /// hasta `ahoraMs`: si el WiFi cae, taskRed deja de llamar a conectar() y la
+    /// espera queda abierta; ese tiempo sin red no es tiempo retenido por falta
+    /// de SNTP y no debe prorrogar el plazo OTA para siempre.
+    uint32_t retenidoTotalMs(uint32_t ahoraMs) const {
+        (void)ahoraMs;
+        return _acumuladoMs + (_esperando ? _ultimoSinHoraMs - _inicioMs : 0);
+    }
 
 private:
     uint32_t _topeMs;

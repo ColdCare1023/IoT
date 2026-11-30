@@ -116,7 +116,25 @@ void test_ota_iot004_hu09_espera_de_hora_acumula_lo_retenido(void) {
     TEST_ASSERT_EQUAL_UINT32(60000, espera.retenidoTotalMs(500000));
     // Una segunda espera (SNTP perdido tras un reinicio de lwIP, por ejemplo) suma.
     espera.registrarSinHora(600000);
+    espera.registrarSinHora(610000);
     TEST_ASSERT_EQUAL_UINT32(70000, espera.retenidoTotalMs(610000));
+}
+
+// IOT-004 (revisión adversarial del 29/11/2026): si el WiFi cae tras el primer
+// intento sin hora, taskRed deja de llamar a conectar() y la espera nunca se
+// cierra. Lo retenido no puede seguir creciendo con millis(): solo cuenta hasta
+// la última vuelta vista sin hora, y el plazo OTA vuelve a correr.
+void test_ota_iot004_espera_abierta_sin_vueltas_no_prorroga_para_siempre(void) {
+    using core::DecisionArranque;
+    const uint32_t plazo = 15u * 60u * 1000u;
+    core::EsperaHoraCertificado espera(300000);
+    espera.registrarSinHora(10000);  // primer CONNECT sin hora; luego cae el WiFi
+    TEST_ASSERT_EQUAL_UINT32(0, espera.retenidoTotalMs(3600000));
+    TEST_ASSERT_TRUE(core::evaluarArranque(true, true, false, 3600000, plazo, espera.retenidoTotalMs(3600000)) ==
+                     DecisionArranque::Revertir);
+    // Mientras taskRed sigue intentando sin hora, lo retenido avanza con cada vuelta.
+    espera.registrarSinHora(70000);
+    TEST_ASSERT_EQUAL_UINT32(60000, espera.retenidoTotalMs(3600000));
 }
 
 void run_tests_ota(void) {
@@ -127,4 +145,5 @@ void run_tests_ota(void) {
     RUN_TEST(test_ota_arranque_a_prueba);
     RUN_TEST(test_ota_iot004_hu09_connect_retenido_sin_hora_no_revierte);
     RUN_TEST(test_ota_iot004_hu09_espera_de_hora_acumula_lo_retenido);
+    RUN_TEST(test_ota_iot004_espera_abierta_sin_vueltas_no_prorroga_para_siempre);
 }
