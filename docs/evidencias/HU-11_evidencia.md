@@ -33,9 +33,9 @@ nuevo: el veredicto se redacta contra el criterio de la matriz v5 a partir de lo
 
 | Parte del criterio (matriz v5, fila CON-02) | Evidencia | Resultado |
 |---|---|---|
-| 0 pérdidas, 0 duplicados y serie completa tras un corte de Wi-Fi de 10 min | S2 r1 a r5, corte de Wi-Fi de unos 10 min: 0 faltantes, 0 duplicadas y 0 fuera de orden en las 5 repeticiones («OE3.I1 - Anexo - Estado de los 37 casos de prueba (21-11-2026)», fila CON-02; Memoria, Tabla 61) | **Cumple** (5 repeticiones; la matriz pide 3) |
+| 0 pérdidas, 0 duplicados y serie completa tras un corte de Wi-Fi de 10 min | S2 r1 a r5, corte de Wi-Fi de unos 10 min: 0 faltantes, 0 duplicadas y 0 fuera de orden en las 5 repeticiones («OE3.I1 - Anexo - Estado de los 37 casos de prueba (21-11-2026)», fila CON-02; Memoria, Tabla 61) | **Cumple** (5 repeticiones; la matriz v5 propone 3, sin confirmar: «3 de 10 min; 3 de 1 h; 1 de 6 h de fondo (propuesta)») |
 | Corte de 6 h «de fondo» | S3 r1 del 17/11/2026: 2 223 lecturas guardadas, 2 209 diferidas, 0 faltantes, vaciado en 400 s (misma fila) | **Cumple con desvío:** el corte de 6 h se hizo deteniendo el broker, no el Wi-Fi |
-| Corte de Wi-Fi de 1 h (3 repeticiones) | No hay corrida («el corte de 1 h no se ejecutó», misma fila) | **Sin ejecutar** |
+| Corte de Wi-Fi de 1 h (3 repeticiones propuestas) | No hay corrida («el corte de 1 h no se ejecutó», misma fila) | **Sin ejecutar** |
 | Incidente SIN_DATOS registrado | LAT-04 cubre los cortes de S2 y S3: detección real de 30,1 a 59,8 s desde el último reporte (Anexo de los 37 casos, fila LAT-04) | **Cumple** |
 | Primer ACK de cualquier registro en ≤ 30 s tras volver la red; vaciado reportado aparte | El vaciado sí está reportado (400 s en S3). El tiempo hasta el primer ACK no figura en la evidencia citada | **No verificado** |
 
