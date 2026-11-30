@@ -194,6 +194,40 @@ void test_payload_sin_mc38_door_open_null(void) {
     TEST_ASSERT_TRUE(contiene(j, "\"sensor_fault\":false"));  // no es una falla
 }
 
+/// HU-04 esc. 4, tal como lo produce el entorno `sin_mc38` (-DMC38_INSTALADO=0):
+/// capturar() nunca pone la bandera del MC-38 y la lectura pasa por LittleFS
+/// antes de publicarse. La captura térmica no cambia.
+void test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null(void) {
+    core::RegistroLectura capturado;
+    capturado.bootId = 42;
+    capturado.seqNo = 7;
+    capturado.uptimeS = 600;
+    core::fijarDS18B20(capturado, core::LecturaSensor::ok(4.25f));
+    core::LecturaSHT31 sht;
+    sht.temperatura = core::LecturaSensor::ok(21.10f);
+    sht.humedad = core::LecturaSensor::ok(58.5f);
+    core::fijarSHT31(capturado, sht);
+    capturado.fwMayor = 1;
+    capturado.fwMenor = 2;
+    capturado.fwParche = 3;
+
+    uint8_t buf[core::TAM_REGISTRO];
+    core::codificarRegistro(capturado, buf);
+    core::RegistroLectura guardado;
+    TEST_ASSERT_TRUE(core::decodificarRegistro(buf, guardado));
+    TEST_ASSERT_FALSE(guardado.tiene(core::BANDERA_MC38_INSTALADO));
+
+    const std::string j = core::serializarTelemetria(guardado, DEVICE, core::BaseTiempo());
+    TEST_ASSERT_FALSE(j.empty());
+    TEST_ASSERT_TRUE(contiene(j, "\"door_open\":null"));
+    TEST_ASSERT_TRUE(contiene(j, "\"mc38_status\":\"not_installed\""));
+    TEST_ASSERT_TRUE(contiene(j, "\"door_open_s\":null"));
+    TEST_ASSERT_TRUE(contiene(j, "\"door_open_streak_s\":null"));
+    TEST_ASSERT_TRUE(contiene(j, "\"temp_ds18b20\":4.25"));
+    TEST_ASSERT_TRUE(contiene(j, "\"temp_sht31\":21.10"));
+    TEST_ASSERT_TRUE(contiene(j, "\"sensor_fault\":false"));
+}
+
 void test_payload_puerta_prolongada_agrega_racha(void) {
     core::RegistroLectura r = registroEjemplo();
     r.poner(core::BANDERA_PUERTA_ABIERTA, true);
@@ -316,6 +350,7 @@ void run_tests_contrato(void) {
     RUN_TEST(test_payload_falla_ds18b20_es_null_con_sensor_fault);
     RUN_TEST(test_payload_falla_sht31_no_invalida_ds18b20);
     RUN_TEST(test_payload_sin_mc38_door_open_null);
+    RUN_TEST(test_hu04_esc4_registro_sin_bandera_mc38_tras_littlefs_door_open_null);
     RUN_TEST(test_payload_puerta_prolongada_agrega_racha);
     RUN_TEST(test_payload_incoherente_no_se_publica);
     RUN_TEST(test_payload_peor_caso_cabe_y_el_exceso_no_se_publica);
