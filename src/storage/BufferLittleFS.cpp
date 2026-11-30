@@ -22,7 +22,6 @@ static core::ConfigCola configCola() {
     c.umbralAvisoPct = BUFFER_UMBRAL_AVISO_PCT;
     c.umbralRearmePct = BUFFER_UMBRAL_REARME_PCT;
     c.maxRegistrosCuarentena = BUFFER_MAX_CUARENTENA;
-    c.maxRegistrosDesbordeCuarentena = BUFFER_MAX_DESBORDE_CUARENTENA;
     c.reservaBytesLibres = BUFFER_RESERVA_BYTES;
     return c;
 }
@@ -333,10 +332,11 @@ bool BufferLittleFS::begin(bool& formateado, core::InformeMontaje& informe, uint
         LOG_E("Buffer", "Cursor ilegible: se reenviara desde el inicio (el backend deduplica).");
     }
     // Una tabla de particiones con LittleFS menor que la necesaria satura la
-    // cola antes de su capacidad nominal: se avisa en vez de descubrirlo en campo.
-    const size_t minimo = core::bytesMinimosParticion(configCola());
+    // cola antes de su capacidad nominal o deja sin sitio a la cuarentena
+    // nominal: se avisa en vez de descubrirlo en campo.
+    const size_t minimo = core::bytesMinimosParticionConCuarentena(configCola());
     if (bytesTotales() < minimo) {
-        LOG_E("Buffer", "LittleFS de %u KB < %u KB necesarios para %lu lecturas: la cola se saturara antes.",
+        LOG_E("Buffer", "LittleFS de %u KB < %u KB necesarios para %lu lecturas y la cuarentena nominal.",
               (unsigned)(bytesTotales() / 1024), (unsigned)(minimo / 1024), (unsigned long)capacidad());
     }
     return true;

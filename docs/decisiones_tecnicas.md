@@ -35,18 +35,29 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
 - **Consecuencias.** Un registro malo no bloquea para siempre la cola, y nada desaparece sin copia.
 - **Revisión (HU-07 esc. 1, 29/11/2026).** Antes, con la cuarentena llena (250), un `rejected` detenía
   el drenaje (la FIFO quedaba bloqueada) y un corrupto o inválido se descartaba contándolo solo en RAM.
-  Ahora la FIFO nunca se detiene por la cuarentena: llena la nominal (250), la entrada va a un desborde
-  acotado (250 más) que solo usa espacio con la reserva libre de 16 KB intacta; si tampoco cabe ahí
-  (límite físico) se descarta con evidencia persistente en NVS (`perdidas` PER2: total, `boot_id`,
-  `seq_no` y motivo del último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`,
-  `ultimo_descartado_*`). Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el
-  detalle del backend (el `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del
-  validador local. Nominal + desborde = 48 000 B, fuera de `bytesMinimosParticion` (sale de la
-  holgura de 192 KB). El comando de consola `cuarentena` (de solo lectura) la exporta, una línea JSON
-  por entrada, incluida la v1 (`/tt/cuarentena.bin`, 44 B) de un firmware previo, que no se toca.
-  **Pendiente de decisión del equipo:** con un rechazo sistemático (p. ej. un equipo dado de baja con
-  `rejected` en vez de `revoked`) el backlog entero pasaría a cuarentena y, agotado el desborde, se
-  descartaría con evidencia; si se prefiere retener en ese caso, hay que definir cómo distinguirlo.
+  Ahora la FIFO nunca se detiene por la cuarentena: llena la nominal (250, presupuestada en la
+  partición junto con la v1 heredada: 9 bloques, `bytesMinimosParticionConCuarentena`), la entrada va
+  al desborde, **sin tope de entradas**: se admite mientras los bytes libres reales de LittleFS
+  superen la reserva de 16 KB más los bloques que la cola necesita todavía para su capacidad nominal
+  (`ColaLecturas::bytesComprometidosCola`) más un bloque. Solo sin ese espacio físico se descarta, con
+  evidencia persistente en NVS (`perdidas` PER2: total, `boot_id`, `seq_no` y motivo del
+  último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`, `ultimo_descartado_*`).
+  Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el detalle del backend (el
+  `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del validador local. El comando de
+  consola `cuarentena` la exporta, una línea JSON por entrada, incluida la v1 (`/tt/cuarentena.bin`,
+  44 B) de un firmware previo, que no se toca.
+  **Límite físico, con números.** Por encima de lo nominal el presupuesto deja 39 bloques (desarrollo,
+  1472 KB) o 23 (producción, 1408 KB), ≈ 1600 o ≈ 900 entradas de desborde; en el nodo serán algo más
+  si los metadatos de LittleFS ocupan menos que los 16 bloques reservados. Una entrada (96 B) ocupa más
+  que el registro (40 B), y el espacio que libera un segmento drenado vuelve a quedar comprometido para
+  la cola. Por eso un rechazo del backlog entero (p. ej. todo más antiguo que 7 días,
+  `lectura_invalida`; o un equipo no registrado, `dispositivo_no_autorizado`) con 30 000 lecturas
+  conserva del orden de 1 000–2 500 en cuarentena y descarta el resto con evidencia contable: no caben
+  físicamente sin quitarle capacidad al buffer de lecturas nuevas.
+  **Pendiente de decisión del equipo:** si en ese caso se prefiere conservar los rechazados a costa de
+  la capacidad para lecturas nuevas (p. ej. dejarlos en su segmento sin liberarlo, 40 B cada uno), o
+  distinguir un rechazo sistemático (equipo dado de baja con `rejected` en vez de `revoked`) para
+  retener el backlog sin enviarlo. El firmware hoy prioriza las lecturas nuevas de la cadena de frío.
 
 ## ADR-03 · Saturación: preservar lo antiguo, contar lo nuevo
 

@@ -42,11 +42,13 @@ namespace core {
  *    publica: se copia a cuarentena con su motivo y la cola sigue.
  *  - Cuarentena (HU-07 esc. 1): un rechazo del backend, un registro corrupto
  *    o uno inválido se copian con su motivo (y el del backend) y la FIFO
- *    SIEMPRE sigue. Llena la cuarentena nominal, se usa un desborde acotado
- *    que solo ocupa espacio sobrante del sistema de archivos (exige la reserva
- *    libre). Límite físico: si tampoco cabe ahí, el registro se descarta con
- *    evidencia persistente en NVS (total y la identidad del último) y el
- *    drenaje lo informa para el evento `registros_en_cuarentena`.
+ *    SIEMPRE sigue. Llena la cuarentena nominal, el desborde sigue sin tope de
+ *    entradas mientras haya espacio físico sobrante: bytes libres reales por
+ *    encima de la reserva y de los bloques que la cola necesita para su
+ *    capacidad nominal (los rechazados no le quitan sitio a lecturas nuevas).
+ *    Límite físico: sin ese espacio, el registro se descarta con evidencia
+ *    persistente en NVS (total y la identidad del último) y el drenaje lo
+ *    informa para el evento `registros_en_cuarentena`.
  *
  * El acceso real a LittleFS y la exclusión mutua entre núcleos viven en
  * `storage/BufferLittleFS`; esta clase se prueba en el host con un almacén
@@ -110,12 +112,14 @@ struct ConfigCola {
     uint32_t maxSegmentos = 300;          ///< 30 000 lecturas ≈ 83 h a 10 s (intervalo vigente)
     uint8_t umbralAvisoPct = 80;
     uint8_t umbralRearmePct = 70;
+    /// Cuarentena nominal: estas entradas se admiten siempre (su espacio está
+    /// presupuestado en la partición, ver `bytesMinimosParticionConCuarentena`).
+    /// HU-07 esc. 1: pasadas estas, el desborde no tiene tope de entradas; lo
+    /// limita el espacio físico que la cola no necesita (ver `cuarentenarCabeza`).
     uint32_t maxRegistrosCuarentena = 250;
-    /// HU-07 esc. 1: entradas adicionales cuando la cuarentena nominal se
-    /// llena, para no bloquear la FIFO ni borrar. Solo se usan con la reserva
-    /// de bytes libres intacta (ver `bytesMaximosCuarentena`).
-    uint32_t maxRegistrosDesbordeCuarentena = 250;
     size_t reservaBytesLibres = 16 * 1024;  ///< margen para cursor, CA y COW de LittleFS
+    /// Bloque de LittleFS: LittleFS ocupa y libera espacio por bloques enteros.
+    size_t tamBloqueFs = 4096;
 };
 
 /// Bloques que se dejan para metadatos de directorio y copia en escritura de
@@ -129,9 +133,19 @@ constexpr size_t BLOQUES_METADATOS_LITTLEFS = 16;
 /// antes de llegar a `capacidadRegistros()`.
 size_t bytesMinimosParticion(const ConfigCola& config, size_t tamBloque = 4096);
 
-/// Bytes que puede llegar a ocupar la cuarentena (nominal + desborde). Va
-/// fuera de `bytesMinimosParticion`: sale de la holgura de la partición.
-size_t bytesMaximosCuarentena(const ConfigCola& config);
+/// Entradas que pudo dejar la cuarentena v1 de un firmware previo (su tope
+/// era 250): /tt/cuarentena.bin se conserva y ocupa su espacio.
+constexpr uint32_t MAX_ENTRADAS_CUARENTENA_V1 = 250;
+
+/// Bloques de LittleFS de la cuarentena nominal en el peor caso: la v2
+/// (`maxRegistrosCuarentena` × 96 B) y la v1 heredada (250 × 44 B), cada
+/// archivo redondeado a bloques enteros. Los metadatos pequeños (/tt/cursor.bin,
+/// /tt/sello.bin) van dentro de `BLOQUES_METADATOS_LITTLEFS`.
+size_t bloquesCuarentenaNominal(const ConfigCola& config, size_t tamBloque = 4096);
+
+/// Partición mínima para la cola nominal y la cuarentena nominal. Lo que la
+/// partición tenga por encima es el espacio del desborde de la cuarentena.
+size_t bytesMinimosParticionConCuarentena(const ConfigCola& config, size_t tamBloque = 4096);
 
 enum class ResultadoGuardado { Guardado, SaturadoNoAlmacenado, ErrorEscritura };
 enum class EstadoCabeza { Vacia, Ok, Corrupta };
@@ -216,14 +230,18 @@ public:
 
     /// HU-07 esc. 1: copia la cabeza a cuarentena con su motivo y el detalle
     /// (motivo del backend o del validador) y SIEMPRE avanza: nunca bloquea la
-    /// FIFO. Llena la nominal, va al desborde si queda la reserva libre; si no
-    /// cabe en ninguna, se descarta y se cuenta de forma persistente
+    /// FIFO. Llena la nominal, va al desborde mientras quede espacio físico
+    /// por encima de la reserva libre y de `bytesComprometidosCola()`; si no
+    /// cabe, se descarta y se cuenta de forma persistente
     /// (`cuarentenaDesbordada()`, NVS).
     bool cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO],
                            const std::string& detalle = std::string());
 
     /// true si la cuarentena NOMINAL está llena (lo siguiente va al desborde).
     bool cuarentenaLlena();
+    /// Bytes (en bloques enteros de LittleFS) que la cola aún necesita para
+    /// llegar a su capacidad nominal; el desborde de la cuarentena no los usa.
+    size_t bytesComprometidosCola() const;
     /// Entradas v2 guardadas (nominal + desborde) y las que están en desborde.
     uint32_t entradasCuarentena();
     uint32_t cuarentenaEnDesborde();
@@ -252,7 +270,8 @@ public:
     uint8_t ocupacionPct() const;
     const EstadoPerdidas& perdidas() const { return _perdidas; }
     uint32_t cuarentenados() const { return _cuarentenados; }
-    /// Histórico persistente de los que no cupieron ni en el desborde.
+    /// Histórico persistente de los que no cupieron ni en el desborde (sin
+    /// espacio físico sobrante).
     uint32_t cuarentenaDesbordada() const { return _perdidas.cuarentenaDescartados; }
     uint32_t erroresEscritura() const { return _erroresEscritura; }
 
@@ -269,6 +288,7 @@ private:
     };
 
     bool _hayEspacioParaSegmentoNuevo();
+    bool _hayEspacioParaDesborde();
     bool _leerRegistro(uint32_t idSegmento, uint32_t indice, RegistroLectura& registro);
     void _registrarPerdida(const RegistroLectura& r);
     void _cerrarEpisodioSiAbierto();
@@ -345,7 +365,7 @@ struct ResumenDrenaje {
     /// La cuarentena nominal estaba llena: lo cuarentenado fue al desborde o,
     /// sin espacio, se descartó (ver `descartadosSinEspacio`). No detiene.
     bool cuarentenaLlena = false;
-    /// HU-07 esc. 1: iban a cuarentena y no cupieron (límite físico).
+    /// HU-07 esc. 1: iban a cuarentena y no cupieron (sin espacio físico sobrante).
     int descartadosSinEspacio = 0;
 };
 

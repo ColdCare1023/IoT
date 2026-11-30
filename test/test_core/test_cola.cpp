@@ -24,8 +24,24 @@ public:
     std::map<std::string, std::vector<uint8_t>> meta;
     std::vector<uint8_t> cuarentena;
     size_t libres = 1024 * 1024;
+    /// >0: volumen físico de ese tamaño. `bytesLibres` = capacidad − bytes
+    /// ocupados (segmentos + cuarentena) y una escritura sin sitio queda
+    /// parcial, como en LittleFS lleno. 0: `libres` fijo.
+    size_t capacidad = 0;
     int cortarProximaEscritura = -1;  ///< ≥0: la próxima escritura solo graba N bytes
     int anexos = 0;                   ///< llamadas a `anexar`
+
+    size_t ocupados() const {
+        size_t n = cuarentena.size();
+        for (const auto& kv : segmentos) n += kv.second.size();
+        return n;
+    }
+    size_t caben(size_t n) const {
+        if (capacidad == 0) return n;
+        const size_t usados = ocupados();
+        const size_t hay = capacidad > usados ? capacidad - usados : 0;
+        return n < hay ? n : hay;
+    }
 
     std::vector<uint32_t> listarSegmentos() override {
         std::vector<uint32_t> ids;
@@ -43,6 +59,7 @@ public:
             aEscribir = (size_t)cortarProximaEscritura < n ? (size_t)cortarProximaEscritura : n;
             cortarProximaEscritura = -1;
         }
+        aEscribir = caben(aEscribir);
         auto& v = segmentos[id];
         v.insert(v.end(), d, d + aEscribir);
         return aEscribir;
@@ -66,6 +83,7 @@ public:
     }
     size_t tamanoCuarentena() override { return cuarentena.size(); }
     size_t anexarCuarentena(const uint8_t* d, size_t n) override {
+        n = caben(n);
         cuarentena.insert(cuarentena.end(), d, d + n);
         return n;
     }
@@ -74,7 +92,10 @@ public:
         for (size_t i = 0; i < n; ++i) d[i] = cuarentena[off + i];
         return true;
     }
-    size_t bytesLibres() override { return libres; }
+    size_t bytesLibres() override {
+        if (capacidad == 0) return libres;
+        return capacidad > ocupados() ? capacidad - ocupados() : 0;
+    }
 };
 
 class PerdidasMemoria : public core::PersistenciaPerdidas {
@@ -360,15 +381,18 @@ void test_rechazado_por_backend_va_a_cuarentena(void) {
 
 /// HU-07 esc. 1: con la cuarentena llena, un rechazo del backend NO detiene la
 /// FIFO (antes el drenaje se retenía y bloqueaba a los válidos de detrás). El
-/// registro se conserva en el desborde acotado de la cuarentena; solo cuando
-/// tampoco cabe ahí se descarta, con evidencia persistente (contador en NVS y
-/// la identidad del último descartado) y sin disparar el aviso de saturación.
+/// registro se conserva en el desborde de la cuarentena mientras quede espacio
+/// físico; solo cuando ya no cabe se descarta, con evidencia persistente
+/// (contador en NVS y la identidad del último descartado) y sin disparar el
+/// aviso de saturación.
 void test_rechazo_con_cuarentena_llena_va_al_desborde_sin_bloquear(void) {
     AlmacenMemoria a;
     PerdidasMemoria p;
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 2;
-    c.maxRegistrosDesbordeCuarentena = 2;
+    c.tamBloqueFs = 1;  // volumen simulado con resolución de byte
+    // Volumen = cola nominal (10 × 10 × 40 B) + sitio para 4 entradas.
+    a.capacidad = 10 * 10 * core::TAM_REGISTRO + 4 * core::TAM_ENTRADA_CUARENTENA;
     core::ColaLecturas cola(a, p, c);
     cola.montar();
     guardarN(cola, 1, 6);
@@ -385,7 +409,7 @@ void test_rechazo_con_cuarentena_llena_va_al_desborde_sin_bloquear(void) {
     TEST_ASSERT_EQUAL_INT(1, r.confirmados);  // el válido de detrás llegó
     TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
 
-    // 2 en la cuarentena nominal + 2 en el desborde; el 5.º no cupo.
+    // 2 en la cuarentena nominal + 2 en el desborde; el 5.º ya no cupo.
     TEST_ASSERT_EQUAL_UINT32(4 * core::TAM_ENTRADA_CUARENTENA, (uint32_t)a.cuarentena.size());
     TEST_ASSERT_EQUAL_UINT32(4, cola.entradasCuarentena());
     TEST_ASSERT_EQUAL_UINT32(2, cola.cuarentenaEnDesborde());
@@ -409,7 +433,6 @@ void test_desborde_de_cuarentena_respeta_la_reserva_libre(void) {
     PerdidasMemoria p;
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 1;
-    c.maxRegistrosDesbordeCuarentena = 10;
     core::ColaLecturas cola(a, p, c);
     cola.montar();
     guardarN(cola, 1, 3);
@@ -435,7 +458,6 @@ void test_corrupto_con_cuarentena_llena_va_al_desborde(void) {
     PerdidasMemoria p;
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 1;
-    c.maxRegistrosDesbordeCuarentena = 1;
     core::ColaLecturas cola(a, p, c);
     cola.montar();
     guardarN(cola, 1, 3);
@@ -495,7 +517,7 @@ void test_descartes_de_cuarentena_sobreviven_al_reinicio(void) {
     PerdidasMemoria p;
     core::ConfigCola c = config(10, 10);
     c.maxRegistrosCuarentena = 0;
-    c.maxRegistrosDesbordeCuarentena = 0;
+    a.libres = 0;  // sin ningún espacio: ni nominal ni desborde
     {
         core::ColaLecturas cola(a, p, c);
         cola.montar();
@@ -557,15 +579,83 @@ void test_exportar_entrada_de_cuarentena(void) {
     TEST_ASSERT_NOT_NULL(strstr(legada.c_str(), "\"motivo\":\"crc_invalido\""));
 }
 
-/// Límite físico documentado: la cola nominal más la cuarentena con su
-/// desborde caben en las dos tablas de particiones.
-void test_cuarentena_con_desborde_cabe_en_la_particion(void) {
-    const core::ConfigCola config;  // 250 + 250 entradas de 96 B
-    TEST_ASSERT_EQUAL_UINT32(500u * core::TAM_ENTRADA_CUARENTENA,
-                             (uint32_t)core::bytesMaximosCuarentena(config));
-    const size_t total = core::bytesMinimosParticion(config) + core::bytesMaximosCuarentena(config);
-    TEST_ASSERT_TRUE(0x170000u >= total);  // partitions.csv
-    TEST_ASSERT_TRUE(0x160000u >= total);  // partitions_produccion.csv
+/// HU-07 esc. 1: el desborde de la cuarentena NO tiene un tope fijo de
+/// entradas (antes 250 + 250 en toda la vida del nodo: pasado ese número todo
+/// rechazado se borraba aunque LittleFS tuviera cientos de KB libres). Con
+/// espacio físico sobrante no se descarta ningún rechazado.
+void test_desborde_de_cuarentena_lo_limita_el_espacio_real_no_un_tope(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ConfigCola c = config(100, 10);
+    c.maxRegistrosCuarentena = 2;
+    c.tamBloqueFs = 1;
+    a.capacidad = 4 * 1024 * 1024;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    guardarN(cola, 1, 1000);
+
+    TransmisorGuion tx;
+    tx.porDefecto = ResultadoEnvio::Rechazado;
+    tx.motivo = "lectura_invalida";  // p. ej. backlog de más de 7 días
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 2000);
+    TEST_ASSERT_FALSE(r.detenido);
+    TEST_ASSERT_EQUAL_INT(1000, r.rechazados);
+    TEST_ASSERT_EQUAL_INT(0, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_UINT32(1000, cola.entradasCuarentena());
+    TEST_ASSERT_EQUAL_UINT32(998, cola.cuarentenaEnDesborde());
+    TEST_ASSERT_EQUAL_UINT32(0, cola.cuarentenaDesbordada());
+    TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
+}
+
+/// HU-07 esc. 1 / HU-06: el desborde usa solo el espacio que la cola no
+/// necesita para su capacidad nominal. Aunque haya bytes libres, los que
+/// ocuparán los segmentos que aún faltan quedan para lecturas nuevas: los
+/// rechazados no le quitan capacidad al buffer (se descartan con evidencia).
+void test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ConfigCola c = config(10, 10);
+    c.maxRegistrosCuarentena = 1;
+    c.tamBloqueFs = 1;
+    // Cola nominal (4000 B) + 1 entrada nominal + 2 de desborde.
+    a.capacidad = 10 * 10 * core::TAM_REGISTRO + 3 * core::TAM_ENTRADA_CUARENTENA;
+    core::ColaLecturas cola(a, p, c);
+    cola.montar();
+    guardarN(cola, 1, 10);
+
+    TransmisorGuion tx;
+    tx.porDefecto = ResultadoEnvio::Rechazado;
+    const core::ResumenDrenaje r = core::drenar(cola, tx, 100);
+    TEST_ASSERT_FALSE(r.detenido);
+    TEST_ASSERT_EQUAL_UINT32(3, cola.entradasCuarentena());
+    TEST_ASSERT_EQUAL_INT(7, r.descartadosSinEspacio);
+    TEST_ASSERT_EQUAL_UINT32(7, p.guardado.cuarentenaDescartados);
+    TEST_ASSERT_EQUAL_UINT32(0, cola.pendientes());
+
+    // La cola conserva su capacidad nominal entera para lecturas nuevas.
+    for (uint32_t s = 11; s <= 110; ++s) {
+        TEST_ASSERT_TRUE(cola.guardar(lectura(s)) == ResultadoGuardado::Guardado);
+    }
+    TEST_ASSERT_EQUAL_UINT32(100, cola.pendientes());
+    TEST_ASSERT_EQUAL_UINT32(0, p.guardado.total);
+}
+
+/// Tablas de particiones, contando en bloques de 4 KB de LittleFS: la cola
+/// nominal (con su reserva y metadatos), la cuarentena nominal v2 (250 × 96 B
+/// = 6 bloques) y la v1 heredada de un firmware previo (250 × 44 B = 3
+/// bloques, se conserva) caben en las dos tablas; lo que sobra es el espacio
+/// del desborde. Es la misma función con la que el firmware avisa al arrancar.
+void test_cuarentena_nominal_cabe_en_la_particion_en_bloques(void) {
+    const core::ConfigCola config;
+    TEST_ASSERT_EQUAL_UINT32(6u + 3u, (uint32_t)core::bloquesCuarentenaNominal(config));
+    const size_t minimo = core::bytesMinimosParticionConCuarentena(config);
+    TEST_ASSERT_EQUAL_UINT32(1310720u + 9u * 4096u, (uint32_t)minimo);
+    TEST_ASSERT_EQUAL_UINT32(0u, (uint32_t)(minimo % 4096u));
+    TEST_ASSERT_TRUE(0x170000u >= minimo);  // partitions.csv
+    TEST_ASSERT_TRUE(0x160000u >= minimo);  // partitions_produccion.csv
+    // Holgura para el desborde: 39 bloques (desarrollo) y 23 (producción).
+    TEST_ASSERT_EQUAL_UINT32(39u, (uint32_t)((0x170000u - minimo) / 4096u));
+    TEST_ASSERT_EQUAL_UINT32(23u, (uint32_t)((0x160000u - minimo) / 4096u));
 }
 
 /// Sin cursor fiable se reenvía todo: duplicar es inofensivo (idempotencia
@@ -863,7 +953,9 @@ void run_tests_cola(void) {
     RUN_TEST(test_cuarentena_guarda_el_motivo_del_backend);
     RUN_TEST(test_descartes_de_cuarentena_sobreviven_al_reinicio);
     RUN_TEST(test_exportar_entrada_de_cuarentena);
-    RUN_TEST(test_cuarentena_con_desborde_cabe_en_la_particion);
+    RUN_TEST(test_desborde_de_cuarentena_lo_limita_el_espacio_real_no_un_tope);
+    RUN_TEST(test_desborde_de_cuarentena_no_le_quita_capacidad_a_la_cola);
+    RUN_TEST(test_cuarentena_nominal_cabe_en_la_particion_en_bloques);
     RUN_TEST(test_cursor_perdido_reenvia_desde_el_inicio);
     RUN_TEST(test_corte_entre_borrado_y_cursor);
     RUN_TEST(test_sin_margen_en_el_sistema_de_archivos_es_saturacion);

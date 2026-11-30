@@ -143,10 +143,10 @@
 #define BUFFER_UMBRAL_AVISO_PCT       80
 #define BUFFER_UMBRAL_REARME_PCT      70
 #define BUFFER_MAX_CUARENTENA         250
-// HU-07 esc. 1: desborde acotado de la cuarentena (250 × 96 B más). Nominal +
-// desborde = 48 000 B, que salen de la holgura de la partición (ver
-// core::bytesMaximosCuarentena y partitions.csv).
-#define BUFFER_MAX_DESBORDE_CUARENTENA 250
+// HU-07 esc. 1: pasadas las 250 nominales, el desborde de la cuarentena no
+// tiene tope de entradas: usa el espacio físico que sobra en LittleFS tras la
+// reserva y los bloques que la cola necesita para su capacidad nominal (ver
+// core::ColaLecturas::cuarentenarCabeza y partitions.csv).
 #define BUFFER_RESERVA_BYTES          (16 * 1024)
 // HU-06 esc. 2: reintentos del montaje de LittleFS antes de considerarlo
 // fallido; la evidencia va a NVS antes de formatear.

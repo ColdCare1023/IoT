@@ -22,6 +22,11 @@ static uint32_t leerU32(const uint8_t* p) {
            ((uint32_t)p[3] << 24);
 }
 
+static size_t bloquesPara(size_t bytes, size_t tamBloque) {
+    if (tamBloque == 0) tamBloque = 1;
+    return (bytes + tamBloque - 1) / tamBloque;
+}
+
 ColaLecturas::ColaLecturas(AlmacenSegmentos& almacen, PersistenciaPerdidas& perdidas,
                            const ConfigCola& config)
     : _almacen(almacen), _persistencia(perdidas), _config(config) {
@@ -296,6 +301,28 @@ uint32_t ColaLecturas::cuarentenaEnDesborde() {
     return n > _config.maxRegistrosCuarentena ? n - _config.maxRegistrosCuarentena : 0;
 }
 
+size_t ColaLecturas::bytesComprometidosCola() const {
+    // Bloques que la cola todavía va a ocupar hasta su capacidad nominal: los
+    // segmentos que faltan y lo que le queda por crecer al segmento abierto.
+    const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
+    const size_t bloquesSegmento = bloquesPara((size_t)_config.registrosPorSegmento * TAM_REGISTRO, tb);
+    const size_t faltan =
+        _segmentos.size() < _config.maxSegmentos ? _config.maxSegmentos - _segmentos.size() : 0;
+    size_t bloques = faltan * bloquesSegmento;
+    if (!_segmentos.empty() && !_segmentos.back().sellado) {
+        const size_t usados = bloquesPara((size_t)_segmentos.back().registros * TAM_REGISTRO, tb);
+        if (bloquesSegmento > usados) bloques += bloquesSegmento - usados;
+    }
+    return bloques * tb;
+}
+
+bool ColaLecturas::_hayEspacioParaDesborde() {
+    // Una entrada nueva puede exigir un bloque entero (el archivo crece por bloques).
+    const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
+    const size_t entrada = std::max(tb, TAM_ENTRADA_CUARENTENA);
+    return _almacen.bytesLibres() >= _config.reservaBytesLibres + bytesComprometidosCola() + entrada;
+}
+
 bool ColaLecturas::leerEntradaCuarentena(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]) {
     if (indice >= entradasCuarentena()) return false;
     return _almacen.leerCuarentena((size_t)indice * TAM_ENTRADA_CUARENTENA, entrada, TAM_ENTRADA_CUARENTENA);
@@ -309,13 +336,11 @@ bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t brut
     codificarEntradaCuarentena(motivo, bruto, detalle, entrada);
 
     // HU-07 esc. 1: nominal → desborde → (sin espacio) descarte con evidencia.
-    // El desborde solo usa bytes que la cola no necesita: exige la reserva
-    // libre que también protege a `guardar` (COW de LittleFS, cursor).
-    const uint32_t ocupadas = entradasCuarentena();
-    bool hayLugar = ocupadas < _config.maxRegistrosCuarentena;
-    if (!hayLugar && ocupadas < _config.maxRegistrosCuarentena + _config.maxRegistrosDesbordeCuarentena) {
-        hayLugar = _almacen.bytesLibres() >= _config.reservaBytesLibres + TAM_ENTRADA_CUARENTENA;
-    }
+    // El desborde no tiene tope de entradas: lo limita el espacio físico real
+    // que sobra tras la reserva libre (COW de LittleFS, cursor) y los bloques
+    // que la cola necesita para llegar a su capacidad nominal. Los rechazados
+    // no le quitan sitio a las lecturas nuevas (HU-06).
+    const bool hayLugar = entradasCuarentena() < _config.maxRegistrosCuarentena || _hayEspacioParaDesborde();
     if (hayLugar && _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA) == TAM_ENTRADA_CUARENTENA) {
         _cuarentenados++;
     } else {
@@ -406,9 +431,13 @@ uint32_t ColaLecturas::pendientes() const {
     return total >= _cursorIndice ? total - _cursorIndice : 0;
 }
 
-size_t bytesMaximosCuarentena(const ConfigCola& config) {
-    return ((size_t)config.maxRegistrosCuarentena + config.maxRegistrosDesbordeCuarentena) *
-           TAM_ENTRADA_CUARENTENA;
+size_t bloquesCuarentenaNominal(const ConfigCola& config, size_t tamBloque) {
+    return bloquesPara((size_t)config.maxRegistrosCuarentena * TAM_ENTRADA_CUARENTENA, tamBloque) +
+           bloquesPara((size_t)MAX_ENTRADAS_CUARENTENA_V1 * TAM_ENTRADA_CUARENTENA_V1, tamBloque);
+}
+
+size_t bytesMinimosParticionConCuarentena(const ConfigCola& config, size_t tamBloque) {
+    return bytesMinimosParticion(config, tamBloque) + bloquesCuarentenaNominal(config, tamBloque) * tamBloque;
 }
 
 size_t bytesMinimosParticion(const ConfigCola& config, size_t tamBloque) {
