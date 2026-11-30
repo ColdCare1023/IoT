@@ -15,15 +15,63 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   cuarentena. `boot_id`, `seq_no`, `captured_at` y valores no pueden alterarse entre captura y envío.
   Costo: un cambio de contrato JSON no reescribe lo ya almacenado (se serializa con el formato vigente;
   `firmware_version` sí es la de captura porque va dentro del registro).
+- **Montaje de LittleFS (HU-06 esc. 2, 29/11/2026).** Antes, al primer fallo de montaje se formateaba
+  la partición entera. Ahora `core::montarSistemaArchivos` reintenta (3 veces, 250 ms entre intentos),
+  no formatea si monta en un reintento y, si de verdad no monta, escribe la evidencia en NVS
+  (`fs_montaje`: formateos, `boot_id` del último, montajes con reintento, intentos fallidos) ANTES de
+  formatear; el evento `arranque` la publica. Sin la partición etiquetada no se formatea nada. Límite:
+  sin montar no hay forma de separar archivos corruptos de válidos; el descarte selectivo lo hace
+  `ColaLecturas::montar` sobre un volumen que monta. Los reintentos cubren un fallo transitorio;
+  ante un superbloque dañado (fallo determinista) rara vez ayudan, y con el valor por defecto se
+  sigue formateando la partición entera: en ese caso el criterio de HU-06 esc. 2 ("descartar
+  únicamente archivos comprobadamente corruptos") **no se cumple**. **Pendiente de decisión del
+  equipo:** formatear tras los reintentos (`BUFFER_FORMATEAR_SI_NO_MONTA=1`, comportamiento previo:
+  continuidad del monitoreo) o no formatear (`=0`: el nodo opera sin buffer, contando cada lectura
+  como perdida, y la partición queda intacta). Intacta no equivale a recuperable: en el entorno
+  `produccion` la descarga UART está desactivada por eFuse (`seguridad_produccion.sdkconfig`) y
+  littlefs va cifrada (`partitions_produccion.csv`), así que un volcado con `esptool read_flash` es
+  imposible en un nodo de campo; solo serviría un comando del propio firmware que lea la partición en
+  bruto con `esp_partition_read` (descifra con la clave del chip), hoy inexistente. Otra opción, no
+  implementada: copiar a NVS el inicio de los bloques 0 y 1 (superbloque) antes de formatear, como
+  evidencia de la causa.
 
 ## ADR-02 · Liberar solo con acuse lógico; cuarentena en vez de borrar
 
 - **Contexto.** Regla de oro: el `PUBACK` solo confirma recepción en el broker, no el `COMMIT`.
 - **Decisión.** Un registro solo se libera con `committed`/`duplicate` del backend para el mismo
   `(boot_id, seq_no)`. `rejected`, CRC inválido o payload inválido → copia íntegra a
-  `/tt/cuarentena.bin` con su motivo, y el FIFO continúa.
+  `/tt/cuarentena2.bin` con su motivo, y el FIFO continúa.
 - **Consecuencias.** Un registro malo no bloquea para siempre la cola, y nada desaparece sin copia.
-  La cuarentena tiene tope (250 registros); si se desborda se cuenta y se reporta.
+- **Revisión (HU-07 esc. 1, 29/11/2026).** Antes, con la cuarentena llena (250), un `rejected` detenía
+  el drenaje (la FIFO quedaba bloqueada) y un corrupto o inválido se descartaba contándolo solo en RAM.
+  Ahora la FIFO nunca se detiene por la cuarentena: llena la nominal (250, presupuestada en la
+  partición junto con la v1 heredada: 9 bloques, `bytesMinimosParticionConCuarentena`), la entrada va
+  al desborde, **sin tope de entradas**: se admite mientras los bytes libres reales de LittleFS
+  superen la reserva de 16 KB más los bloques que la cola necesita todavía para su capacidad nominal
+  (`ColaLecturas::bytesComprometidosCola`) más un bloque. Solo sin ese espacio físico se descarta, con
+  evidencia persistente en NVS (clave propia `cuar_desc`, con CRC: total, `boot_id`, `seq_no` y motivo del
+  último) y el evento `registros_en_cuarentena` (`descartados_sin_espacio`, `ultimo_descartado_*`).
+  La clave `perdidas` sigue siendo PER1 de 44 B, sin cambios: el firmware admite rollback OTA y la
+  imagen previa la lee con un búfer de 44 B (`core::PerdidasEnClaves`).
+  Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el detalle del backend (el
+  `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del validador local. El comando de
+  consola `cuarentena` da los contadores (también con la consola bloqueada, como `estado`) y
+  `cuarentena <desde> [n]` exporta una página de como mucho 50 entradas, una línea JSON por entrada,
+  incluida la v1 (`/tt/cuarentena.bin`, 44 B) de un firmware previo, que no se toca. Exportar
+  registros exige la consola desbloqueada (IOT-002): son lecturas de la cadena de frío. Las páginas
+  acotan el tiempo sin atender MQTT (≈ 1 s a 115 200 baudios por página).
+  **Límite físico, con números.** Por encima de lo nominal el presupuesto deja 39 bloques (desarrollo,
+  1472 KB) o 23 (producción, 1408 KB), ≈ 1600 o ≈ 900 entradas de desborde; en el nodo serán algo más
+  si los metadatos de LittleFS ocupan menos que los 16 bloques reservados. Una entrada (96 B) ocupa más
+  que el registro (40 B), y el espacio que libera un segmento drenado vuelve a quedar comprometido para
+  la cola. Por eso un rechazo del backlog entero (p. ej. todo más antiguo que 7 días,
+  `lectura_invalida`; o un equipo no registrado, `dispositivo_no_autorizado`) con 30 000 lecturas
+  conserva del orden de 1 000–2 500 en cuarentena y descarta el resto con evidencia contable: no caben
+  físicamente sin quitarle capacidad al buffer de lecturas nuevas.
+  **Pendiente de decisión del equipo:** si en ese caso se prefiere conservar los rechazados a costa de
+  la capacidad para lecturas nuevas (p. ej. dejarlos en su segmento sin liberarlo, 40 B cada uno), o
+  distinguir un rechazo sistemático (equipo dado de baja con `rejected` en vez de `revoked`) para
+  retener el backlog sin enviarlo. El firmware hoy prioriza las lecturas nuevas de la cadena de frío.
 
 ## ADR-03 · Saturación: preservar lo antiguo, contar lo nuevo
 

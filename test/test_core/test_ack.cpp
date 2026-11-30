@@ -108,7 +108,46 @@ void test_solo_un_acuse_con_la_huella_de_lo_enviado_libera(void) {
     TEST_ASSERT_TRUE(core::resultadoDeAck(EstadoAck::Rechazado, true) == ResultadoEnvio::Rechazado);
 }
 
+/// HU-07 esc. 1: el acuse `rejected` trae el motivo del backend en `estado`
+/// (Backend/src/interface/main.py, `_publicar_ack_lectura`: p. ej.
+/// "payload_rechazado"); el nodo lo conserva para guardarlo en cuarentena.
+/// Sin `estado` se acepta `reason`/`motivo`.
+void test_ack_rechazado_conserva_el_motivo_del_backend(void) {
+    core::AckLogico a;
+    TEST_ASSERT_TRUE(core::parsearAck(
+        std::string("{\"device_id\":\"N1\",\"reading_id\":null,\"timestamp\":\"2026-11-29T10:00:00+00:00\","
+                    "\"estado\":\"payload_rechazado\",\"boot_id\":3,\"seq_no\":9,\"status\":\"rejected\",") +
+            HUELLA + "}", a));
+    TEST_ASSERT_TRUE(a.estado == EstadoAck::Rechazado);
+    TEST_ASSERT_EQUAL_STRING("payload_rechazado", a.motivo.c_str());
+
+    TEST_ASSERT_TRUE(core::parsearAck(
+        std::string("{\"device_id\":\"N1\",\"boot_id\":3,\"seq_no\":9,\"status\":\"rejected\",\"reason\":\"schema\",") +
+            HUELLA + "}", a));
+    TEST_ASSERT_EQUAL_STRING("schema", a.motivo.c_str());
+
+    TEST_ASSERT_TRUE(core::parsearAck(
+        std::string("{\"device_id\":\"N1\",\"boot_id\":3,\"seq_no\":9,\"status\":\"committed\",") + HUELLA + "}", a));
+    TEST_ASSERT_TRUE(a.motivo.empty());
+}
+
+/// HU-07 esc. 1: un acuse que llega durante el publish() o tarde conserva su
+/// motivo en la memoria de acuses.
+void test_memoria_de_acks_conserva_el_motivo(void) {
+    core::MemoriaAcks m;
+    EstadoAck e;
+    std::string h, motivo = "previo";
+    m.anotar(1, 2, EstadoAck::Rechazado, "h2", "lectura_invalida");
+    m.anotar(1, 3, EstadoAck::Confirmado, "h3");
+    TEST_ASSERT_TRUE(m.buscar(1, 2, e, h, motivo));
+    TEST_ASSERT_EQUAL_STRING("lectura_invalida", motivo.c_str());
+    TEST_ASSERT_TRUE(m.buscar(1, 3, e, h, motivo));
+    TEST_ASSERT_TRUE(motivo.empty());
+}
+
 void run_tests_ack(void) {
+    RUN_TEST(test_ack_rechazado_conserva_el_motivo_del_backend);
+    RUN_TEST(test_memoria_de_acks_conserva_el_motivo);
     RUN_TEST(test_ack_sin_huella_valida_se_ignora);
     RUN_TEST(test_memoria_de_envios_acepta_cualquier_version_enviada);
     RUN_TEST(test_solo_un_acuse_con_la_huella_de_lo_enviado_libera);

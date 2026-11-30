@@ -16,6 +16,12 @@
 #   app1     1280 KB  segunda ranura para OTA (IOT-004)
 #   littlefs 1472 KB  buffer offline FIFO + cursor + cuarentena
 #
+# La cuarentena nominal (HU-07 esc. 1) ocupa 9 bloques de 4 KB: 250 × 96 B (v2)
+# + 250 × 44 B de la v1 heredada (core::bytesMinimosParticionConCuarentena,
+# 1316 KB en total). Lo que sobra (39 bloques aquí, 23 en producción) es el
+# desborde de la cuarentena: sin tope de entradas, solo espacio físico que la
+# cola no necesita para su capacidad nominal.
+#
 # El buffer de 30 000 lecturas necesita 300 bloques de datos + reserva de
 # 16 KB + metadatos = 1280 KB (core::bytesMinimosParticion); 1472 KB deja 48
 # bloques de holgura para la copia en escritura de LittleFS. El firmware

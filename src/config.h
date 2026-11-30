@@ -151,7 +151,29 @@
 #define BUFFER_UMBRAL_AVISO_PCT       80
 #define BUFFER_UMBRAL_REARME_PCT      70
 #define BUFFER_MAX_CUARENTENA         250
+// HU-07 esc. 1: pasadas las 250 nominales, el desborde de la cuarentena no
+// tiene tope de entradas: usa el espacio físico que sobra en LittleFS tras la
+// reserva y los bloques que la cola necesita para su capacidad nominal (ver
+// core::ColaLecturas::cuarentenarCabeza y partitions.csv).
 #define BUFFER_RESERVA_BYTES          (16 * 1024)
+// HU-06 esc. 2: reintentos del montaje de LittleFS antes de considerarlo
+// fallido; la evidencia va a NVS antes de formatear.
+#define BUFFER_INTENTOS_MONTAJE       3
+#define BUFFER_ESPERA_MONTAJE_MS      250
+// DECISIÓN PENDIENTE del equipo (HU-06 esc. 2): 1 = si no monta tras los
+// reintentos se formatea la partición ENTERA (continuidad del monitoreo; se
+// pierde lo que hubiera, como hasta ahora: el criterio "descartar solo lo
+// corrupto" NO se cumple en este caso); 0 = no se formatea (el nodo opera sin
+// buffer y cuenta cada lectura como perdida). Con 0 la partición queda intacta,
+// pero en el entorno `produccion` NO se puede volcar con esptool: el modo de
+// descarga UART está desactivado por eFuse y littlefs va cifrada. Un volcado
+// solo sería posible desde el propio firmware (p. ej. un comando que lea la
+// partición con esp_partition_read, que descifra), y hoy no existe. Los
+// reintentos ayudan ante un fallo transitorio, rara vez ante un superbloque
+// dañado (fallo determinista).
+#ifndef BUFFER_FORMATEAR_SI_NO_MONTA
+  #define BUFFER_FORMATEAR_SI_NO_MONTA 1
+#endif
 #define DRENAJE_MAX_POR_CICLO         20
 
 // Pausa entre intentos de drenaje cuando el backend no acusa (backoff propio,

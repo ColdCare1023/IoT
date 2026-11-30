@@ -45,6 +45,11 @@ struct AckLogico {
     uint32_t seqNo = 0;
     EstadoAck estado = EstadoAck::Desconocido;
     std::string contenidoSha256;  ///< 64 hex en minúsculas
+    /// HU-07 esc. 1: motivo que da el backend. Es el campo `estado` del acuse
+    /// (`payload_rechazado`, `lectura_invalida`, `conflicto_payload`,
+    /// `dispositivo_no_autorizado`...; ver Backend `_publicar_ack_lectura`) o,
+    /// si falta, `reason`/`motivo`. Vacío si el acuse no trae ninguno.
+    std::string motivo;
 };
 
 /// Parsea el cuerpo del acuse. Devuelve false si falta algún campo o el
@@ -60,10 +65,11 @@ inline bool ackAutorizaLiberar(EstadoAck estado) {
 bool huellaValida(const std::string& huella);
 
 /**
- * IOT-008: huellas de los JSON publicados por (boot_id, seq_no). Un mismo
- * registro puede reenviarse con otra base de tiempo (p. ej. tras sincronizar
- * SNTP), así que se aceptan todas las versiones que el nodo envió; un acuse
- * que no corresponde a ninguna no libera nada.
+ * IOT-008: huellas de los JSON publicados por (boot_id, seq_no). Desde HU-11
+ * esc. 2 un reintento publica los mismos bytes (la hora se fija en el primer
+ * envío, `core::SelloEnvio`), así que normalmente hay una sola versión; se
+ * siguen aceptando todas las que el nodo envió (p. ej. si no pudo guardar el
+ * sello y reinició). Un acuse que no corresponde a ninguna no libera nada.
  */
 class MemoriaEnvios {
 public:
@@ -97,8 +103,12 @@ class MemoriaAcks {
 public:
     static const size_t CAPACIDAD = 32;
 
-    void anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, const std::string& huella);
+    void anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, const std::string& huella,
+                const std::string& motivo = std::string());
     bool buscar(uint32_t bootId, uint32_t seqNo, EstadoAck& estado, std::string& huella) const;
+    /// Igual, y además el motivo del backend (HU-07 esc. 1).
+    bool buscar(uint32_t bootId, uint32_t seqNo, EstadoAck& estado, std::string& huella,
+                std::string& motivo) const;
     void olvidar(uint32_t bootId, uint32_t seqNo);
     void limpiar();
 
@@ -108,6 +118,7 @@ private:
         uint32_t seqNo = 0;
         EstadoAck estado = EstadoAck::Desconocido;
         std::string huella;
+        std::string motivo;
         bool usada = false;
     };
     Entrada _entradas[CAPACIDAD];

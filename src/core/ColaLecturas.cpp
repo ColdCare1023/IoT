@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <cstring>
 
+#include "Json.h"
+
 namespace core {
 
 static const char* const META_CURSOR = "cursor";
 static const size_t TAM_CURSOR = 20;
-static const size_t TAM_ENTRADA_CUARENTENA = 4 + TAM_REGISTRO;
 
 static void ponerU32(uint8_t* p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFF);
@@ -19,6 +20,11 @@ static void ponerU32(uint8_t* p, uint32_t v) {
 static uint32_t leerU32(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
+}
+
+static size_t bloquesPara(size_t bytes, size_t tamBloque) {
+    if (tamBloque == 0) tamBloque = 1;
+    return (bytes + tamBloque - 1) / tamBloque;
 }
 
 ColaLecturas::ColaLecturas(AlmacenSegmentos& almacen, PersistenciaPerdidas& perdidas,
@@ -283,22 +289,84 @@ bool ColaLecturas::confirmarCabeza() {
 }
 
 bool ColaLecturas::cuarentenaLlena() {
-    return _almacen.tamanoCuarentena() / TAM_ENTRADA_CUARENTENA >= _config.maxRegistrosCuarentena;
+    return entradasCuarentena() >= _config.maxRegistrosCuarentena;
 }
 
-bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO]) {
+uint32_t ColaLecturas::entradasCuarentena() {
+    return (uint32_t)(_almacen.tamanoCuarentena() / TAM_ENTRADA_CUARENTENA);
+}
+
+uint32_t ColaLecturas::cuarentenaEnDesborde() {
+    const uint32_t n = entradasCuarentena();
+    return n > _config.maxRegistrosCuarentena ? n - _config.maxRegistrosCuarentena : 0;
+}
+
+size_t ColaLecturas::bytesComprometidosCola() const {
+    // Bloques que la cola todavía va a ocupar hasta su capacidad nominal: los
+    // segmentos que faltan y lo que le queda por crecer al segmento abierto.
+    const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
+    const size_t bloquesSegmento = bloquesPara((size_t)_config.registrosPorSegmento * TAM_REGISTRO, tb);
+    const size_t faltan =
+        _segmentos.size() < _config.maxSegmentos ? _config.maxSegmentos - _segmentos.size() : 0;
+    size_t bloques = faltan * bloquesSegmento;
+    if (!_segmentos.empty() && !_segmentos.back().sellado) {
+        const size_t usados = bloquesPara((size_t)_segmentos.back().registros * TAM_REGISTRO, tb);
+        if (bloquesSegmento > usados) bloques += bloquesSegmento - usados;
+    }
+    return bloques * tb;
+}
+
+bool ColaLecturas::_alinearCuarentena() {
+    const size_t resto = _almacen.tamanoCuarentena() % TAM_ENTRADA_CUARENTENA;
+    if (resto == 0) return true;
+    uint8_t ceros[TAM_ENTRADA_CUARENTENA] = {0};
+    _almacen.anexarCuarentena(ceros, TAM_ENTRADA_CUARENTENA - resto);
+    return _almacen.tamanoCuarentena() % TAM_ENTRADA_CUARENTENA == 0;
+}
+
+bool ColaLecturas::_hayEspacioParaDesborde() {
+    // Una entrada nueva puede exigir un bloque entero (el archivo crece por bloques).
+    const size_t tb = _config.tamBloqueFs == 0 ? 1 : _config.tamBloqueFs;
+    const size_t entrada = std::max(tb, TAM_ENTRADA_CUARENTENA);
+    return _almacen.bytesLibres() >= _config.reservaBytesLibres + bytesComprometidosCola() + entrada;
+}
+
+bool ColaLecturas::leerEntradaCuarentena(uint32_t indice, uint8_t entrada[TAM_ENTRADA_CUARENTENA]) {
+    if (indice >= entradasCuarentena()) return false;
+    return _almacen.leerCuarentena((size_t)indice * TAM_ENTRADA_CUARENTENA, entrada, TAM_ENTRADA_CUARENTENA);
+}
+
+bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO],
+                                     const std::string& detalle) {
     if (_segmentos.empty() || _cursorIndice >= _segmentos[0].registros) return false;
 
-    uint8_t entrada[TAM_ENTRADA_CUARENTENA] = {0};
-    entrada[0] = (uint8_t)motivo;
-    std::memcpy(&entrada[4], bruto, TAM_REGISTRO);
+    uint8_t entrada[TAM_ENTRADA_CUARENTENA];
+    codificarEntradaCuarentena(motivo, bruto, detalle, entrada);
 
-    const size_t ocupadas = _almacen.tamanoCuarentena() / TAM_ENTRADA_CUARENTENA;
-    if (ocupadas >= _config.maxRegistrosCuarentena ||
-        _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA) != TAM_ENTRADA_CUARENTENA) {
-        _cuarentenaDesbordada++;
-    } else {
+    // HU-07 esc. 1: nominal → desborde → (sin espacio) descarte con evidencia.
+    // El desborde no tiene tope de entradas: lo limita el espacio físico real
+    // que sobra tras la reserva libre (COW de LittleFS, cursor) y los bloques
+    // que la cola necesita para llegar a su capacidad nominal. Los rechazados
+    // no le quitan sitio a las lecturas nuevas (HU-06).
+    // Sin poder realinear, escribir dejaría esta y todas las siguientes ilegibles.
+    const bool alineada = _alinearCuarentena();
+    const bool hayLugar =
+        alineada && (entradasCuarentena() < _config.maxRegistrosCuarentena || _hayEspacioParaDesborde());
+    size_t escritos = 0;
+    if (hayLugar) escritos = _almacen.anexarCuarentena(entrada, TAM_ENTRADA_CUARENTENA);
+    if (escritos == TAM_ENTRADA_CUARENTENA) {
         _cuarentenados++;
+    } else {
+        // Escritura parcial: se completa con ceros para que las siguientes no
+        // queden desalineadas; esta queda con CRC inválido (se exporta como dañada).
+        if (escritos > 0) _alinearCuarentena();
+        // Límite físico: no se bloquea la FIFO; queda evidencia persistente
+        // (fuera de LittleFS) con la identidad leída de los bytes del registro.
+        _perdidas.cuarentenaDescartados++;
+        _perdidas.descarteBoot = leerU32(&bruto[4]);
+        _perdidas.descarteSeq = leerU32(&bruto[8]);
+        _perdidas.descarteMotivo = (uint8_t)motivo;
+        _persistencia.guardar(_perdidas);
     }
     _avanzarCursor();
     return _persistirCursor();
@@ -379,6 +447,15 @@ uint32_t ColaLecturas::pendientes() const {
     return total >= _cursorIndice ? total - _cursorIndice : 0;
 }
 
+size_t bloquesCuarentenaNominal(const ConfigCola& config, size_t tamBloque) {
+    return bloquesPara((size_t)config.maxRegistrosCuarentena * TAM_ENTRADA_CUARENTENA, tamBloque) +
+           bloquesPara((size_t)MAX_ENTRADAS_CUARENTENA_V1 * TAM_ENTRADA_CUARENTENA_V1, tamBloque);
+}
+
+size_t bytesMinimosParticionConCuarentena(const ConfigCola& config, size_t tamBloque) {
+    return bytesMinimosParticion(config, tamBloque) + bloquesCuarentenaNominal(config, tamBloque) * tamBloque;
+}
+
 size_t bytesMinimosParticion(const ConfigCola& config, size_t tamBloque) {
     const size_t bytesSegmento = (size_t)config.registrosPorSegmento * TAM_REGISTRO;
     const size_t bloquesPorSegmento = (bytesSegmento + tamBloque - 1) / tamBloque;
@@ -453,11 +530,18 @@ ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCicl
         RegistroLectura registro;
         uint8_t bruto[TAM_REGISTRO];
         EstadoCabeza estado;
+        // HU-07 esc. 1: nunca detiene; anota si se usó el desborde o se descartó.
+        auto cuarentenar = [&](MotivoCuarentena motivo, const std::string& detalle) {
+            if (cola.cuarentenaLlena()) r.cuarentenaLlena = true;
+            const uint32_t antes = cola.cuarentenaDesbordada();
+            cola.cuarentenarCabeza(motivo, bruto, detalle);
+            r.descartadosSinEspacio += (int)(cola.cuarentenaDesbordada() - antes);
+        };
         {
             Seccion s(cerrojo);
             estado = cola.leerCabeza(registro, bruto);
             if (estado == EstadoCabeza::Corrupta) {
-                cola.cuarentenarCabeza(MotivoCuarentena::CrcInvalido, bruto);
+                cuarentenar(MotivoCuarentena::CrcInvalido, std::string());
                 r.corruptos++;
                 continue;
             }
@@ -474,16 +558,11 @@ ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCicl
                 r.confirmados++;
                 break;
             case ResultadoEnvio::Rechazado:
-                if (cola.cuarentenaLlena()) {
-                    r.cuarentenaLlena = true;
-                    r.detenido = true;
-                    return r;
-                }
-                cola.cuarentenarCabeza(MotivoCuarentena::RechazadoBackend, bruto);
+                cuarentenar(MotivoCuarentena::RechazadoBackend, transmisor.motivoRechazo());
                 r.rechazados++;
                 break;
             case ResultadoEnvio::Invalido:
-                cola.cuarentenarCabeza(MotivoCuarentena::PayloadInvalido, bruto);
+                cuarentenar(MotivoCuarentena::PayloadInvalido, transmisor.motivoRechazo());
                 r.invalidos++;
                 break;
             case ResultadoEnvio::Fallo:
@@ -494,6 +573,92 @@ ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCicl
         }
     }
     return r;
+}
+
+// =========================================================================
+// Entradas de cuarentena (HU-07 esc. 1)
+// =========================================================================
+
+const char* nombreMotivoCuarentena(MotivoCuarentena motivo) {
+    switch (motivo) {
+        case MotivoCuarentena::CrcInvalido:      return "crc_invalido";
+        case MotivoCuarentena::PayloadInvalido:  return "payload_invalido";
+        case MotivoCuarentena::RechazadoBackend: return "rechazado_backend";
+        default:                                 return "desconocido";
+    }
+}
+
+static bool caracterDetallePermitido(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+           c == '-' || c == '.' || c == ':';
+}
+
+void codificarEntradaCuarentena(MotivoCuarentena motivo, const uint8_t registro[TAM_REGISTRO],
+                                const std::string& detalle, uint8_t salida[TAM_ENTRADA_CUARENTENA]) {
+    std::memset(salida, 0, TAM_ENTRADA_CUARENTENA);
+    salida[0] = (uint8_t)motivo;
+    salida[1] = VERSION_ENTRADA_CUARENTENA;
+    std::memcpy(&salida[4], registro, TAM_REGISTRO);
+    // El detalle viene del backend: se sanea para que la exportación no pueda
+    // inyectar nada en la consola ni en el JSON.
+    size_t n = 0;
+    for (char c : detalle) {
+        if (n >= TAM_DETALLE_CUARENTENA) break;
+        salida[44 + n++] = (uint8_t)(caracterDetallePermitido(c) ? c : '_');
+    }
+    salida[3] = (uint8_t)n;
+    ponerU32(&salida[92], crc32(salida, 92));
+}
+
+bool decodificarEntradaCuarentena(const uint8_t* datos, size_t longitud, EntradaCuarentena& e) {
+    e = EntradaCuarentena();
+    if (longitud == TAM_ENTRADA_CUARENTENA_V1) {
+        e.version = 1;
+        e.motivo = (MotivoCuarentena)datos[0];
+        std::memcpy(e.registro, &datos[4], TAM_REGISTRO);
+        e.integra = true;  // la v1 no tiene CRC propio
+        return true;
+    }
+    if (longitud != TAM_ENTRADA_CUARENTENA || datos[1] != VERSION_ENTRADA_CUARENTENA) return false;
+    e.version = datos[1];
+    e.motivo = (MotivoCuarentena)datos[0];
+    std::memcpy(e.registro, &datos[4], TAM_REGISTRO);
+    const size_t n = std::min<size_t>(datos[3], TAM_DETALLE_CUARENTENA);
+    for (size_t i = 0; i < n; ++i) {
+        const char c = (char)datos[44 + i];
+        e.detalle += caracterDetallePermitido(c) ? c : '_';
+    }
+    e.integra = crc32(datos, 92) == leerU32(&datos[92]);
+    return true;
+}
+
+std::string exportarEntradaCuarentena(uint32_t indice, const uint8_t* datos, size_t longitud) {
+    ObjetoJSON o;
+    o.sinSigno("i", indice);
+    EntradaCuarentena e;
+    if (!decodificarEntradaCuarentena(datos, longitud, e)) {
+        o.booleano("integra", false);
+        o.cadena("error", "formato_desconocido");
+        return o.cerrar();
+    }
+    o.sinSigno("version", e.version);
+    o.cadena("motivo", nombreMotivoCuarentena(e.motivo));
+    if (e.version >= 2) o.cadena("detalle", e.detalle);
+    else                o.nulo("detalle");
+    o.booleano("integra", e.integra);
+    o.sinSigno("boot_id", leerU32(&e.registro[4]));
+    o.sinSigno("seq_no", leerU32(&e.registro[8]));
+    RegistroLectura r;
+    o.booleano("registro_valido", decodificarRegistro(e.registro, r));
+    static const char* const HEX = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(TAM_REGISTRO * 2);
+    for (size_t i = 0; i < TAM_REGISTRO; ++i) {
+        hex += HEX[e.registro[i] >> 4];
+        hex += HEX[e.registro[i] & 0x0F];
+    }
+    o.cadena("registro", hex);
+    return o.cerrar();
 }
 
 ResultadoEnvio resultadoDeAck(EstadoAck estado, bool huellaCoincide) {

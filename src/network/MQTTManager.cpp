@@ -243,7 +243,7 @@ void MQTTManager::actualizarToken(const String& token) {
 }
 
 MQTTManager::Publicacion MQTTManager::publicar(const String& topico, const std::string& payload) {
-    if (!_mqtt.connected()) return Publicacion::SinConexion;
+    if (!_mqtt.connected()) return Publicacion::NoEnviada;
     // QoS 1: true SOLO con el PUBACK del broker. El PUBACK NO autoriza a
     // borrar nada del buffer; eso lo decide el acuse lógico (ver Ack.h).
     const bool ok = _mqtt.publish(topico.c_str(), payload.c_str(), (int)payload.size(),
@@ -254,12 +254,12 @@ MQTTManager::Publicacion MQTTManager::publicar(const String& topico, const std::
 }
 
 bool MQTTManager::esperarAck(uint32_t bootId, uint32_t seqNo, uint32_t timeoutMs,
-                             core::EstadoAck& estado, std::string& huella) {
+                             core::EstadoAck& estado, std::string& huella, std::string& motivo) {
     const uint32_t inicio = millis();
     for (;;) {
         // Puede haber llegado ya durante el publish() (lwmqtt procesa
         // entrantes mientras espera el PUBACK).
-        if (_acks.buscar(bootId, seqNo, estado, huella)) {
+        if (_acks.buscar(bootId, seqNo, estado, huella, motivo)) {
             _acks.olvidar(bootId, seqNo);
             return true;
         }
@@ -332,5 +332,5 @@ void MQTTManager::_alRecibir(String& topico, String& payload) {
         _acksIgnorados++;  // un acuse ambiguo o ajeno nunca libera nada
         return;
     }
-    _acks.anotar(ack.bootId, ack.seqNo, ack.estado, ack.contenidoSha256);
+    _acks.anotar(ack.bootId, ack.seqNo, ack.estado, ack.contenidoSha256, ack.motivo);
 }

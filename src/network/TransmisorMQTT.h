@@ -4,6 +4,7 @@
 #include <Arduino.h>
 
 #include "../core/ColaLecturas.h"
+#include "../core/SelloEnvio.h"
 #include "MQTTManager.h"
 
 /**
@@ -12,8 +13,10 @@
  * Secuencia por registro (HU-07, HU-11):
  *   1. ¿Ya llegó un acuse tardío para este (boot_id, seq_no)? → se resuelve
  *      sin volver a publicar.
- *   2. Serializa el contrato v1.0. Si no es válido → Invalido (cuarentena,
- *      NUNCA se publica una estructura inválida — HU-05 esc. 3).
+ *   2. Serializa el contrato v1.0 con la hora fijada en el PRIMER envío
+ *      (HU-11 esc. 2: cada reintento publica los mismos bytes; ver
+ *      core::SelloEnvio). Si no es válido → Invalido (cuarentena, NUNCA se
+ *      publica una estructura inválida — HU-05 esc. 3).
  *   3. Publica QoS 1 y espera el PUBACK.            ← NO libera nada
  *   4. Espera el acuse lógico del backend.          ← esto sí
  *        committed / duplicate con la huella de lo publicado → Confirmado
@@ -23,21 +26,26 @@
  */
 class TransmisorMQTT : public core::Transmisor {
 public:
-    TransmisorMQTT(MQTTManager& mqtt, const String& deviceId);
+    TransmisorMQTT(MQTTManager& mqtt, const String& deviceId, core::PersistenciaSello& sello);
     core::ResultadoEnvio enviar(const core::RegistroLectura& registro) override;
+    /// HU-07 esc. 1: motivo del backend (o del validador) del último rechazo.
+    std::string motivoRechazo() const override { return _motivoRechazo; }
 
     uint32_t pubacksSinAck() const { return _pubacksSinAck; }
 
     uint32_t acksConHuellaAjena() const { return _acksConHuellaAjena; }
+    uint32_t erroresSello() const { return _sello.erroresPersistencia(); }
 
 private:
     core::ResultadoEnvio _desdeAck(const core::RegistroLectura& r, core::EstadoAck estado,
-                                   const std::string& huella);
+                                   const std::string& huella, const std::string& motivo);
     MQTTManager& _mqtt;
     std::string _deviceId;
     core::MemoriaEnvios _envios;  ///< IOT-008: huellas de lo publicado
+    core::SelloEnvio _sello;      ///< HU-11 esc. 2: hora del primer envío
     uint32_t _pubacksSinAck = 0;
     uint32_t _acksConHuellaAjena = 0;
+    std::string _motivoRechazo;
 };
 
 #endif  // TRANSMISOR_MQTT_H

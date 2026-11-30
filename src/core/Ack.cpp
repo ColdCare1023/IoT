@@ -18,11 +18,20 @@ bool parsearAck(const std::string& json, AckLogico& ack) {
     if (!leerSinSigno32(json, "seq_no", r.seqNo)) return false;
 
     std::string estado;
-    if (!leerCadena(json, "status", estado) && !leerCadena(json, "estado", estado)) return false;
+    const bool hayStatus = leerCadena(json, "status", estado);
+    if (!hayStatus && !leerCadena(json, "estado", estado)) return false;
     r.estado = estadoDesdeTexto(estado);
     if (r.estado == EstadoAck::Desconocido) return false;
     // IOT-008: sin prueba de contenido el acuse no se acepta.
     if (!leerCadena(json, "content_sha256", r.contenidoSha256) || !huellaValida(r.contenidoSha256)) return false;
+
+    // HU-07 esc. 1: el backend manda `status` (contrato v1) y, en `estado`, su
+    // motivo interno. Solo se conserva en un rechazo: es lo que va a cuarentena.
+    if (r.estado == EstadoAck::Rechazado) {
+        if (!hayStatus || !leerCadena(json, "estado", r.motivo)) {
+            if (!leerCadena(json, "reason", r.motivo)) leerCadena(json, "motivo", r.motivo);
+        }
+    }
 
     ack = r;
     return true;
@@ -58,11 +67,13 @@ void MemoriaEnvios::limpiar() {
     _siguiente = 0;
 }
 
-void MemoriaAcks::anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, const std::string& huella) {
+void MemoriaAcks::anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, const std::string& huella,
+                         const std::string& motivo) {
     for (auto& e : _entradas) {
         if (e.usada && e.bootId == bootId && e.seqNo == seqNo) {
             e.estado = estado;
             e.huella = huella;
+            e.motivo = motivo;
             return;
         }
     }
@@ -71,15 +82,23 @@ void MemoriaAcks::anotar(uint32_t bootId, uint32_t seqNo, EstadoAck estado, cons
     e.seqNo = seqNo;
     e.estado = estado;
     e.huella = huella;
+    e.motivo = motivo;
     e.usada = true;
     _siguiente = (_siguiente + 1) % CAPACIDAD;
 }
 
 bool MemoriaAcks::buscar(uint32_t bootId, uint32_t seqNo, EstadoAck& estado, std::string& huella) const {
+    std::string motivo;
+    return buscar(bootId, seqNo, estado, huella, motivo);
+}
+
+bool MemoriaAcks::buscar(uint32_t bootId, uint32_t seqNo, EstadoAck& estado, std::string& huella,
+                         std::string& motivo) const {
     for (const auto& e : _entradas) {
         if (e.usada && e.bootId == bootId && e.seqNo == seqNo) {
             estado = e.estado;
             huella = e.huella;
+            motivo = e.motivo;
             return true;
         }
     }
