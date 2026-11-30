@@ -20,8 +20,9 @@
  *   3. Publica QoS 1 y espera el PUBACK.            ← NO libera nada
  *   4. Espera el acuse lógico del backend.          ← esto sí
  *        committed / duplicate con la huella de lo publicado → Confirmado
- *        committed / duplicate con otra huella → Rechazado (IOT-008)
- *        rejected              → Rechazado (cuarentena)
+ *        committed / duplicate / rejected con otra huella → Fallo (IOT-008:
+ *                                se conserva y se reintenta)
+ *        rejected con la huella de lo publicado → Rechazado (cuarentena)
  *        timeout               → Fallo (se conserva; el reenvío es idempotente)
  */
 class TransmisorMQTT : public core::Transmisor {
@@ -30,6 +31,12 @@ public:
     core::ResultadoEnvio enviar(const core::RegistroLectura& registro) override;
     /// HU-07 esc. 1: motivo del backend (o del validador) del último rechazo.
     std::string motivoRechazo() const override { return _motivoRechazo; }
+    /// HU-07 esc. 1: hora del último JSON publicado, si era de `(bootId, seqNo)`.
+    bool selloPublicado(uint32_t bootId, uint32_t seqNo, core::SelloTiempo& sello) const override {
+        if (!_hayPublicado || _publicadoBoot != bootId || _publicadoSeq != seqNo) return false;
+        sello = _publicadoSello;
+        return true;
+    }
 
     uint32_t pubacksSinAck() const { return _pubacksSinAck; }
 
@@ -46,6 +53,10 @@ private:
     uint32_t _pubacksSinAck = 0;
     uint32_t _acksConHuellaAjena = 0;
     std::string _motivoRechazo;
+    bool _hayPublicado = false;  ///< HU-07 esc. 1: identidad y hora del último JSON publicado
+    uint32_t _publicadoBoot = 0;
+    uint32_t _publicadoSeq = 0;
+    core::SelloTiempo _publicadoSello;
 };
 
 #endif  // TRANSMISOR_MQTT_H

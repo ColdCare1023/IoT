@@ -8,6 +8,7 @@
 
 #include "Ack.h"
 #include "Registro.h"
+#include "Tiempo.h"
 
 namespace core {
 
@@ -163,17 +164,25 @@ const char* nombreMotivoCuarentena(MotivoCuarentena motivo);
  * Entrada de cuarentena v2 (96 B, little-endian):
  *   0      motivo (MotivoCuarentena)
  *   1      versión de entrada (2)
- *   2      reservado (0)
- *   3      largo del detalle (0..48)
+ *   2      sello: 0 = sin sello; 1 + CalidadTiempo con que salió el payload
+ *   3      largo del detalle (0..48; 0..44 con sello)
  *   4-43   registro tal como estaba en flash (40 B, aunque esté corrupto)
  *   44-91  detalle: motivo del backend (`estado` del acuse) o del validador
  *          local; ASCII [A-Za-z0-9_.:-], relleno con 0
+ *   88-91  con sello: época de captured_at publicada (0 si `unsynced`); el
+ *          detalle se recorta a 44 B para dejarle sitio
  *   92-95  CRC32 de los bytes 0..91
+ * HU-07 esc. 1: el sello es la hora con la que salió el payload rechazado
+ * (para una lectura sin SNTP al capturar solo existía en /tt/sello.bin, que
+ * el registro siguiente sobrescribe). Con el registro y el device_id basta
+ * para volver a serializar ese JSON. Una imagen anterior ignora el byte 2 y
+ * lee el detalle por su largo: el formato sigue siendo v2.
  * La v1 (44 B: motivo, 3 B en cero y el registro) se sigue pudiendo leer.
  */
 static const size_t TAM_ENTRADA_CUARENTENA = 96;
 static const size_t TAM_ENTRADA_CUARENTENA_V1 = 4 + TAM_REGISTRO;
 static const size_t TAM_DETALLE_CUARENTENA = 48;
+static const size_t TAM_DETALLE_CUARENTENA_CON_SELLO = 44;
 static const uint8_t VERSION_ENTRADA_CUARENTENA = 2;
 
 struct EntradaCuarentena {
@@ -182,17 +191,22 @@ struct EntradaCuarentena {
     std::string detalle;
     uint8_t registro[TAM_REGISTRO] = {0};
     bool integra = false;  ///< v2: CRC de la entrada correcto (v1 no tiene CRC)
+    bool haySello = false;  ///< v2: hora con la que se publicó (solo rechazos del backend)
+    SelloTiempo sello;
 };
 
-/// Arma una entrada v2. `detalle` se sanea y se recorta a 48 caracteres.
+/// Arma una entrada v2. `detalle` se sanea y se recorta a 48 caracteres (44
+/// si hay `sello`, la hora con la que salió el payload).
 void codificarEntradaCuarentena(MotivoCuarentena motivo, const uint8_t registro[TAM_REGISTRO],
-                                const std::string& detalle, uint8_t salida[TAM_ENTRADA_CUARENTENA]);
+                                const std::string& detalle, uint8_t salida[TAM_ENTRADA_CUARENTENA],
+                                const SelloTiempo* sello = nullptr);
 /// Lee una entrada v2 (96 B) o v1 (44 B). false si la longitud o la versión no
 /// corresponden; una v2 con CRC incorrecto se devuelve con `integra = false`.
 bool decodificarEntradaCuarentena(const uint8_t* datos, size_t longitud, EntradaCuarentena& entrada);
 /// Una línea JSON por entrada para el comando de consola `cuarentena`:
 /// índice, versión, motivo, detalle, integridad, boot_id/seq_no (de los bytes
-/// del registro, aunque su CRC falle), validez del registro y el registro en hex.
+/// del registro, aunque su CRC falle), validez del registro, el registro en hex
+/// y, para la v2, captured_at/time_quality con que salió (null sin sello).
 std::string exportarEntradaCuarentena(uint32_t indice, const uint8_t* datos, size_t longitud);
 
 struct InformeMontaje {
@@ -239,9 +253,10 @@ public:
     /// FIFO. Llena la nominal, va al desborde mientras quede espacio físico
     /// por encima de la reserva libre y de `bytesComprometidosCola()`; si no
     /// cabe, se descarta y se cuenta de forma persistente
-    /// (`cuarentenaDesbordada()`, NVS).
+    /// (`cuarentenaDesbordada()`, NVS). `sello`: hora con la que salió el
+    /// payload rechazado (nullptr si no se publicó).
     bool cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO],
-                           const std::string& detalle = std::string());
+                           const std::string& detalle = std::string(), const SelloTiempo* sello = nullptr);
 
     /// true si la cuarentena NOMINAL está llena (lo siguiente va al desborde).
     bool cuarentenaLlena();
@@ -355,6 +370,15 @@ public:
     /// HU-07 esc. 1: motivo del último `Rechazado`/`Invalido` (el `estado` del
     /// acuse del backend o el del validador local) para guardarlo en cuarentena.
     virtual std::string motivoRechazo() const { return std::string(); }
+    /// HU-07 esc. 1: hora (captured_at + time_quality) con la que se publicó
+    /// `(bootId, seqNo)` en este arranque, para guardarla en cuarentena con el
+    /// rechazo. false si no se publicó.
+    virtual bool selloPublicado(uint32_t bootId, uint32_t seqNo, SelloTiempo& sello) const {
+        (void)bootId;
+        (void)seqNo;
+        (void)sello;
+        return false;
+    }
 };
 
 /// Exclusión mutua entre el núcleo de captura y el de red. `drenar()` la toma

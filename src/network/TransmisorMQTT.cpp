@@ -37,7 +37,8 @@ core::ResultadoEnvio TransmisorMQTT::enviar(const core::RegistroLectura& r) {
     // HU-11 esc. 2: la hora se fija en el primer envío (y se guarda antes de
     // publicar); los reintentos, también tras un reinicio, salen idénticos.
     const uint32_t erroresSello = _sello.erroresPersistencia();
-    const std::string json = core::serializarTelemetria(r, _deviceId, _sello.obtener(r, baseTiempo()));
+    const core::SelloTiempo sello = _sello.obtener(r, baseTiempo());
+    const std::string json = core::serializarTelemetria(r, _deviceId, sello);
     if (_sello.erroresPersistencia() != erroresSello) {
         LOG_E("Tx", "No se pudo guardar el sello de hora de boot=%lu seq=%lu: tras un reinicio podria "
                     "reenviarse con otra hora.", (unsigned long)r.bootId, (unsigned long)r.seqNo);
@@ -54,6 +55,10 @@ core::ResultadoEnvio TransmisorMQTT::enviar(const core::RegistroLectura& r) {
     // IOT-008: la huella se anota ANTES de publicar: el acuse puede llegar
     // mientras lwmqtt espera el PUBACK.
     _envios.anotar(r.bootId, r.seqNo, core::sha256Hex(json));
+    _hayPublicado = true;  // HU-07 esc. 1: con esta hora irá a cuarentena si se rechaza
+    _publicadoBoot = r.bootId;
+    _publicadoSeq = r.seqNo;
+    _publicadoSello = sello;
     alimentarWatchdog();
     switch (_mqtt.publicar(_mqtt.topicoLecturas(), json)) {
         case MQTTManager::Publicacion::NoEnviada:

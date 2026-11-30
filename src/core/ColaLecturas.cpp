@@ -348,11 +348,11 @@ bool ColaLecturas::leerEntradaCuarentena(uint32_t indice, uint8_t entrada[TAM_EN
 }
 
 bool ColaLecturas::cuarentenarCabeza(MotivoCuarentena motivo, const uint8_t bruto[TAM_REGISTRO],
-                                     const std::string& detalle) {
+                                     const std::string& detalle, const SelloTiempo* sello) {
     if (_segmentos.empty() || _cursorIndice >= _segmentos[0].registros) return false;
 
     uint8_t entrada[TAM_ENTRADA_CUARENTENA];
-    codificarEntradaCuarentena(motivo, bruto, detalle, entrada);
+    codificarEntradaCuarentena(motivo, bruto, detalle, entrada, sello);
 
     // HU-07 esc. 1: nominal → desborde → (sin espacio) descarte con evidencia.
     // El desborde no tiene tope de entradas: lo limita el espacio físico real
@@ -542,10 +542,11 @@ ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCicl
         uint8_t bruto[TAM_REGISTRO];
         EstadoCabeza estado;
         // HU-07 esc. 1: nunca detiene; anota si se usó el desborde o se descartó.
-        auto cuarentenar = [&](MotivoCuarentena motivo, const std::string& detalle) {
+        auto cuarentenar = [&](MotivoCuarentena motivo, const std::string& detalle,
+                               const SelloTiempo* sello = nullptr) {
             if (cola.cuarentenaLlena()) r.cuarentenaLlena = true;
             const uint32_t antes = cola.cuarentenaDesbordada();
-            cola.cuarentenarCabeza(motivo, bruto, detalle);
+            cola.cuarentenarCabeza(motivo, bruto, detalle, sello);
             r.descartadosSinEspacio += (int)(cola.cuarentenaDesbordada() - antes);
         };
         {
@@ -568,10 +569,14 @@ ResumenDrenaje drenar(ColaLecturas& cola, Transmisor& transmisor, int maxPorCicl
                 cola.confirmarCabeza();
                 r.confirmados++;
                 break;
-            case ResultadoEnvio::Rechazado:
-                cuarentenar(MotivoCuarentena::RechazadoBackend, transmisor.motivoRechazo());
+            case ResultadoEnvio::Rechazado: {
+                SelloTiempo sello;
+                const bool haySello = transmisor.selloPublicado(registro.bootId, registro.seqNo, sello);
+                cuarentenar(MotivoCuarentena::RechazadoBackend, transmisor.motivoRechazo(),
+                            haySello ? &sello : nullptr);
                 r.rechazados++;
                 break;
+            }
             case ResultadoEnvio::Invalido:
                 cuarentenar(MotivoCuarentena::PayloadInvalido, transmisor.motivoRechazo());
                 r.invalidos++;
@@ -605,19 +610,27 @@ static bool caracterDetallePermitido(char c) {
 }
 
 void codificarEntradaCuarentena(MotivoCuarentena motivo, const uint8_t registro[TAM_REGISTRO],
-                                const std::string& detalle, uint8_t salida[TAM_ENTRADA_CUARENTENA]) {
+                                const std::string& detalle, uint8_t salida[TAM_ENTRADA_CUARENTENA],
+                                const SelloTiempo* sello) {
+    uint8_t reg[TAM_REGISTRO];
+    std::memcpy(reg, registro, TAM_REGISTRO);  // `registro` puede apuntar dentro de `salida`
     std::memset(salida, 0, TAM_ENTRADA_CUARENTENA);
     salida[0] = (uint8_t)motivo;
     salida[1] = VERSION_ENTRADA_CUARENTENA;
-    std::memcpy(&salida[4], registro, TAM_REGISTRO);
+    std::memcpy(&salida[4], reg, TAM_REGISTRO);
     // El detalle viene del backend: se sanea para que la exportación no pueda
     // inyectar nada en la consola ni en el JSON.
+    const size_t maxDetalle = sello != nullptr ? TAM_DETALLE_CUARENTENA_CON_SELLO : TAM_DETALLE_CUARENTENA;
     size_t n = 0;
     for (char c : detalle) {
-        if (n >= TAM_DETALLE_CUARENTENA) break;
+        if (n >= maxDetalle) break;
         salida[44 + n++] = (uint8_t)(caracterDetallePermitido(c) ? c : '_');
     }
     salida[3] = (uint8_t)n;
+    if (sello != nullptr) {
+        salida[2] = (uint8_t)(1 + (uint8_t)sello->calidad);
+        ponerU32(&salida[44 + TAM_DETALLE_CUARENTENA_CON_SELLO], sello->epoch);
+    }
     ponerU32(&salida[92], crc32(salida, 92));
 }
 
@@ -634,7 +647,14 @@ bool decodificarEntradaCuarentena(const uint8_t* datos, size_t longitud, Entrada
     e.version = datos[1];
     e.motivo = (MotivoCuarentena)datos[0];
     std::memcpy(e.registro, &datos[4], TAM_REGISTRO);
-    const size_t n = std::min<size_t>(datos[3], TAM_DETALLE_CUARENTENA);
+    const uint8_t marcaSello = datos[2];
+    e.haySello = marcaSello >= 1 && marcaSello <= 1 + (uint8_t)CalidadTiempo::SinSincronizar;
+    if (e.haySello) {
+        e.sello.calidad = (CalidadTiempo)(marcaSello - 1);
+        e.sello.epoch = leerU32(&datos[44 + TAM_DETALLE_CUARENTENA_CON_SELLO]);
+    }
+    const size_t n = std::min<size_t>(datos[3], marcaSello != 0 ? TAM_DETALLE_CUARENTENA_CON_SELLO
+                                                                  : TAM_DETALLE_CUARENTENA);
     for (size_t i = 0; i < n; ++i) {
         const char c = (char)datos[44 + i];
         e.detalle += caracterDetallePermitido(c) ? c : '_';
@@ -669,6 +689,16 @@ std::string exportarEntradaCuarentena(uint32_t indice, const uint8_t* datos, siz
         hex += HEX[e.registro[i] & 0x0F];
     }
     o.cadena("registro", hex);
+    // HU-07 esc. 1: la hora con la que salió el payload rechazado.
+    if (e.version >= 2) {
+        if (e.haySello && e.sello.calidad != CalidadTiempo::SinSincronizar) {
+            o.cadena("captured_at", formatearISO8601(e.sello.epoch));
+        } else {
+            o.nulo("captured_at");
+        }
+        if (e.haySello) o.cadena("time_quality", nombreCalidadTiempo(e.sello.calidad));
+        else            o.nulo("time_quality");
+    }
     return o.cerrar();
 }
 

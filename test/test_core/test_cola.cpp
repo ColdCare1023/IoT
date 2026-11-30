@@ -163,6 +163,12 @@ public:
         return i < guion.size() ? guion[i++] : porDefecto;
     }
     std::string motivoRechazo() const override { return motivo; }
+    bool haySello = false;    ///< `selloPublicado` devuelve `sello` para cualquier registro
+    core::SelloTiempo sello;
+    bool selloPublicado(uint32_t, uint32_t, core::SelloTiempo& s) const override {
+        if (haySello) s = sello;
+        return haySello;
+    }
 };
 
 static core::RegistroLectura lectura(uint32_t seq, uint32_t boot = 1) {
@@ -653,6 +659,69 @@ void test_exportar_entrada_de_cuarentena(void) {
     TEST_ASSERT_NOT_NULL(strstr(legada.c_str(), "\"motivo\":\"crc_invalido\""));
 }
 
+/// HU-07 esc. 1 (revisión adversarial del 29/11/2026): la cuarentena conserva
+/// la hora con la que salió el payload rechazado. Para una lectura sin SNTP al
+/// capturar, captured_at/time_quality solo vivían en /tt/sello.bin, que el
+/// siguiente registro sobrescribe: sin guardarlos, el payload rechazado no se
+/// podía reconstruir. La entrada sigue siendo v2 (byte 2 y bytes 88-91), así
+/// que una imagen anterior la lee igual.
+void test_cuarentena_conserva_el_sello_con_que_salio_el_rechazado(void) {
+    AlmacenMemoria a;
+    PerdidasMemoria p;
+    core::ColaLecturas cola(a, p, config(10, 10));
+    cola.montar();
+    core::RegistroLectura sinHora = lectura(1);
+    sinHora.capturadoEpoch = 0;
+    sinHora.poner(core::BANDERA_TIEMPO_SNTP, false);
+    TEST_ASSERT_TRUE(cola.guardar(sinHora) == ResultadoGuardado::Guardado);
+    guardarN(cola, 2, 2);
+
+    TransmisorGuion tx;
+    tx.porDefecto = ResultadoEnvio::Rechazado;
+    tx.motivo = "dispositivo_no_autorizado";
+    tx.haySello = true;
+    tx.sello.epoch = 1790350200u;  // 2026-09-25T15:30:00Z
+    tx.sello.calidad = core::CalidadTiempo::Retrofechado;
+    core::drenar(cola, tx, 1);
+    tx.haySello = false;  // p. ej. un Invalido, que nunca se publicó
+    core::drenar(cola, tx, 1);
+    TEST_ASSERT_EQUAL_UINT32(2, cola.entradasCuarentena());
+
+    uint8_t entrada[core::TAM_ENTRADA_CUARENTENA];
+    core::EntradaCuarentena e;
+    TEST_ASSERT_TRUE(cola.leerEntradaCuarentena(0, entrada));
+    TEST_ASSERT_EQUAL_UINT8(2, entrada[1]);  // mismo formato v2
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_TRUE(e.integra);
+    TEST_ASSERT_TRUE(e.haySello);
+    TEST_ASSERT_EQUAL_UINT32(1790350200u, e.sello.epoch);
+    TEST_ASSERT_TRUE(e.sello.calidad == core::CalidadTiempo::Retrofechado);
+    TEST_ASSERT_EQUAL_STRING("dispositivo_no_autorizado", e.detalle.c_str());
+    const std::string linea = core::exportarEntradaCuarentena(0, entrada, sizeof(entrada));
+    TEST_ASSERT_NOT_NULL(strstr(linea.c_str(), "\"captured_at\":\"2026-09-25T15:30:00Z\""));
+    TEST_ASSERT_NOT_NULL(strstr(linea.c_str(), "\"time_quality\":\"sntp_backfilled\""));
+
+    TEST_ASSERT_TRUE(cola.leerEntradaCuarentena(1, entrada));
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_FALSE(e.haySello);
+    const std::string sinSello = core::exportarEntradaCuarentena(1, entrada, sizeof(entrada));
+    TEST_ASSERT_NOT_NULL(strstr(sinSello.c_str(), "\"time_quality\":null"));
+
+    // El sello recorta el detalle a 44 caracteres (sin sello siguen siendo 48).
+    core::SelloTiempo s;
+    s.epoch = 0;
+    s.calidad = core::CalidadTiempo::SinSincronizar;
+    core::codificarEntradaCuarentena(core::MotivoCuarentena::RechazadoBackend, &entrada[4], std::string(60, 'x'),
+                                     entrada, &s);
+    TEST_ASSERT_TRUE(core::decodificarEntradaCuarentena(entrada, sizeof(entrada), e));
+    TEST_ASSERT_TRUE(e.integra);
+    TEST_ASSERT_EQUAL_UINT32(44, (uint32_t)e.detalle.size());
+    TEST_ASSERT_TRUE(e.haySello && e.sello.calidad == core::CalidadTiempo::SinSincronizar);
+    const std::string unsynced = core::exportarEntradaCuarentena(2, entrada, sizeof(entrada));
+    TEST_ASSERT_NOT_NULL(strstr(unsynced.c_str(), "\"captured_at\":null"));
+    TEST_ASSERT_NOT_NULL(strstr(unsynced.c_str(), "\"time_quality\":\"unsynced\""));
+}
+
 /// HU-07 esc. 1: el desborde de la cuarentena NO tiene un tope fijo de
 /// entradas (antes 250 + 250 en toda la vida del nodo: pasado ese número todo
 /// rechazado se borraba aunque LittleFS tuviera cientos de KB libres). Con
@@ -1071,6 +1140,7 @@ void test_sin_volumen_el_contador_de_perdidas_sigue_desde_nvs(void) {
 
 void run_tests_cola(void) {
     RUN_TEST(test_sin_volumen_el_contador_de_perdidas_sigue_desde_nvs);
+    RUN_TEST(test_cuarentena_conserva_el_sello_con_que_salio_el_rechazado);
     RUN_TEST(test_guardar_lote_escribe_una_vez_por_segmento_y_equivale_a_guardar);
     RUN_TEST(test_guardar_lote_con_la_cola_llena_guarda_lo_que_cabe);
     RUN_TEST(test_particiones_alojan_la_capacidad_nominal);

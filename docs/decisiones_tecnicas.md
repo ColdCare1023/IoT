@@ -56,7 +56,12 @@ Cada decisión indica el requisito que la motiva y lo que se sacrifica.
   La clave `perdidas` sigue siendo PER1 de 44 B, sin cambios: el firmware admite rollback OTA y la
   imagen previa la lee con un búfer de 44 B (`core::PerdidasEnClaves`).
   Cada entrada (v2, 96 B con CRC32) guarda el registro tal cual, el motivo y el detalle del backend (el
-  `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del validador local. El comando de
+  `estado` del acuse: `payload_rechazado`, `lectura_invalida`...) o del validador local. Un rechazo del
+  backend guarda además el sello con que salió el payload (época de `captured_at` y `time_quality`, byte 2
+  y bytes 88-91; el detalle se recorta a 44 B): para una lectura sin SNTP al capturar esa hora solo
+  estaba en `/tt/sello.bin`, que el registro siguiente sobrescribe. Con el registro, el sello y el
+  `device_id` se vuelve a serializar el JSON rechazado y su `content_sha256`. La exportación lo da como
+  `captured_at`/`time_quality` (null si la entrada no lo tiene). El comando de
   consola `cuarentena` da los contadores (también con la consola bloqueada, como `estado`) y
   `cuarentena <desde> [n]` exporta una página de como mucho 50 entradas, una línea JSON por entrada,
   incluida la v1 (`/tt/cuarentena.bin`, 44 B) de un firmware previo, que no se toca. Exportar
